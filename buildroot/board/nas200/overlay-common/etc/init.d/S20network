@@ -1,0 +1,54 @@
+#!/bin/sh
+# S20network: Configure loopback + eth0 (DHCP w/ static fallback, or static IP) + NTP
+
+CONF="/cfg/config/network.conf"
+
+start_net() {
+    ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
+    [ -d /sys/class/net/eth0 ] || { echo "S20network: eth0 not found"; return 0; }
+
+    MODE="dhcp"
+    HOSTNAME="nas200"
+    IPADDR="192.168.1.200"
+    NETMASK="255.255.255.0"
+    GATEWAY="192.168.1.1"
+    DNS="192.168.1.1"
+    NTP_SERVER="pool.ntp.org"
+    [ -r "$CONF" ] && . "$CONF"
+
+    ip link set eth0 up
+    ip addr flush dev eth0 2>/dev/null || true
+
+    if [ "$MODE" = "static" ]; then
+        ifconfig eth0 "$IPADDR" netmask "$NETMASK" up
+        [ -n "$GATEWAY" ] && route add default gw "$GATEWAY" eth0 2>/dev/null || true
+        [ -n "$DNS" ] && printf 'nameserver %s\n' "$DNS" > /tmp/resolv.conf
+    else
+        # Try DHCP for ~10s; if unavailable, fall back to static rescue IP so box is always reachable
+        if ! udhcpc -i eth0 -x "hostname:${HOSTNAME}" -t 5 -T 2 -n -q 2>/dev/null; then
+            echo "S20network: DHCP failed, falling back to ${IPADDR}/${NETMASK}"
+            ifconfig eth0 "$IPADDR" netmask "$NETMASK" up
+            [ -n "$GATEWAY" ] && route add default gw "$GATEWAY" eth0 2>/dev/null || true
+        else
+            # Keep background renewal daemon running
+            udhcpc -i eth0 -x "hostname:${HOSTNAME}" -b -p /run/udhcpc.pid >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # Link /etc/resolv.conf -> /tmp/resolv.conf if writable or ensure DNS works
+    if [ -n "$NTP_SERVER" ]; then
+        ntpd -p "$NTP_SERVER" >/dev/null 2>&1 || true
+    fi
+}
+
+case "$1" in
+    start)   start_net ;;
+    stop)
+        killall udhcpc 2>/dev/null || true
+        ip link set eth0 down 2>/dev/null || true
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+esac

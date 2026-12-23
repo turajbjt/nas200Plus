@@ -1,0 +1,63 @@
+#!/bin/sh
+# S10nas200-hw: Load drivers, start watchdog, apply factory MAC, prepare /cfg
+
+case "$1" in
+    start)
+        echo "NAS200+: initializing hardware..."
+        # Bind-mount writable /run/shadow over RO /etc/shadow before ssh/auth starts
+        if [ -r /etc/shadow ] && [ ! -f /run/shadow ]; then
+            cp /etc/shadow /run/shadow
+            chmod 600 /run/shadow
+            mount --bind /run/shadow /etc/shadow 2>/dev/null || true
+        fi
+        # Unmount /oldroot if we pivoted from Flash Rescue into USB OS
+        if grep -q ' /oldroot ' /proc/mounts; then
+            umount -l /oldroot 2>/dev/null || true
+        fi
+        for mod in rdc321x-southbridge gpio-rdc321x rdc321x_wdt softdog r6040 e1000 sata_sil ata_piix ahci md_mod raid1 raid0 ext4 xfs; do
+            modprobe "$mod" 2>/dev/null || true
+        done
+
+        # Start hardware watchdog (10s ping, 60s timeout) so hangs auto-reboot into rollback
+        if [ -c /dev/watchdog ]; then
+            watchdog -t 10 -T 60 /dev/watchdog 2>/dev/null || true
+        fi
+
+        nas200-hw led boot
+        nas200-hw fan on
+
+        # If not pivoted from USB (Flash Rescue fallback), provide writable tmpfs /cfg (12m allows 4.2m Flash OTA staging)
+        if ! grep -q ' /cfg ' /proc/mounts; then
+            mount -t tmpfs -o size=12m tmpfs /cfg
+            mkdir -p /cfg/config /cfg/ssh
+            cat > /cfg/config/network.conf <<'EOF'
+MODE=dhcp
+HOSTNAME=nas200-rescue
+IPADDR=192.168.1.200
+NETMASK=255.255.255.0
+GATEWAY=192.168.1.1
+DNS=192.168.1.1
+NTP_SERVER=pool.ntp.org
+EOF
+            echo "FLASH" > /run/booted_slot
+        else
+            # Record booted slot from /cfg/.booted_slot if preinit left it
+            if [ -r /cfg/.booted_slot ]; then
+                cp /cfg/.booted_slot /run/booted_slot
+            else
+                echo "A" > /run/booted_slot
+            fi
+        fi
+
+        # Apply hostname from persistent config
+        HOSTNAME="nas200"
+        [ -r /cfg/config/network.conf ] && . /cfg/config/network.conf
+        hostname "${HOSTNAME:-nas200}"
+
+        # Apply unique factory MAC from mtd3 before S20network brings up eth0
+        nas200-hw mac eth0
+        ;;
+    stop)
+        nas200-hw led off
+        ;;
+esac

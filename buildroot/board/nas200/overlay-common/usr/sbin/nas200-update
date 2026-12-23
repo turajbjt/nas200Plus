@@ -1,0 +1,169 @@
+#!/bin/sh
+# NAS200+ Atomic A/B USB & Safe Flash Rescue Updater
+# NEVER writes to mtd3 (RedBoot). Always verifies SHA-256 before and after writing.
+
+set -eu
+
+find_part_by_label() {
+    target="$1"
+    for uev in /sys/class/block/*/uevent; do
+        [ -r "$uev" ] || continue
+        if grep -q "^PARTNAME=${target}\$" "$uev" 2>/dev/null; then
+            dev="$(sed -n 's/^DEVNAME=//p' "$uev")"
+            echo "/dev/${dev}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+json_get() {
+    file="$1"
+    key="$2"
+    sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$file" | head -n 1
+}
+
+json_get_num() {
+    file="$1"
+    key="$2"
+    sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$file" | head -n 1
+}
+
+remount_cfg() {
+    mode="$1"
+    if grep -q ' /cfg ' /proc/mounts; then
+        mount -o "remount,${mode}" /cfg 2>/dev/null || true
+    fi
+}
+
+cleanup_work() {
+    if [ -n "${WORKDIR:-}" ] && [ -d "${WORKDIR}" ]; then
+        rm -rf "${WORKDIR}"
+    fi
+    remount_cfg ro
+}
+
+update_usb() {
+    bundle="$1"
+    [ -r "$bundle" ] || { echo "ERROR: bundle not readable: $bundle" >&2; exit 1; }
+
+    # Use disk-backed /cfg/.ota_work so 32 MB RAM tmpfs never OOMs
+    remount_cfg rw
+    WORKDIR="/cfg/.ota_work"
+    rm -rf "$WORKDIR"
+    mkdir -p "$WORKDIR"
+    trap cleanup_work EXIT
+
+    echo "Extracting OTA bundle..."
+    gzip -dc "$bundle" | tar -xf - -C "$WORKDIR"
+    [ -r "$WORKDIR/manifest.json" ] || { echo "ERROR: missing manifest.json" >&2; exit 1; }
+    [ -r "$WORKDIR/rootfs.squashfs" ] || { echo "ERROR: missing rootfs.squashfs" >&2; exit 1; }
+
+    btype="$(json_get "$WORKDIR/manifest.json" "type")"
+    ver="$(json_get "$WORKDIR/manifest.json" "version")"
+    expected_sha="$(json_get "$WORKDIR/manifest.json" "rootfs_sha256")"
+    expected_size="$(json_get_num "$WORKDIR/manifest.json" "rootfs_size")"
+
+    [ "$btype" = "nas200-usb-ab-ota" ] || { echo "ERROR: wrong bundle type: $btype" >&2; exit 1; }
+    actual_size="$(wc -c < "$WORKDIR/rootfs.squashfs" | tr -d ' ')"
+    [ "$actual_size" = "$expected_size" ] || { echo "ERROR: size mismatch ($actual_size != $expected_size)" >&2; exit 1; }
+
+    echo "Verifying SHA-256 of extracted rootfs (${actual_size} bytes)..."
+    actual_sha="$(sha256sum "$WORKDIR/rootfs.squashfs" | awk '{print $1}')"
+    [ "$actual_sha" = "$expected_sha" ] || { echo "ERROR: SHA-256 mismatch!" >&2; exit 1; }
+
+    # Determine currently active slot and pick inactive standby slot
+    ACTIVE_SLOT="A"
+    SLOT_A_VERSION="unknown"
+    SLOT_B_VERSION="unknown"
+    [ -r /cfg/bootstate ] && . /cfg/bootstate
+
+    booted="${ACTIVE_SLOT}"
+    [ -r /run/booted_slot ] && booted="$(cat /run/booted_slot)"
+
+    if [ "$booted" = "A" ]; then
+        target_slot="B"
+        target_label="NAS200_ROOTB"
+        SLOT_B_VERSION="$ver"
+    else
+        target_slot="A"
+        target_label="NAS200_ROOTA"
+        SLOT_A_VERSION="$ver"
+    fi
+
+    target_dev="$(find_part_by_label "$target_label")" || {
+        echo "ERROR: cannot find GPT partition $target_label" >&2
+        exit 1
+    }
+
+    echo "Writing version ${ver} to inactive Slot ${target_slot} (${target_dev})..."
+    dd if="$WORKDIR/rootfs.squashfs" of="$target_dev" bs=65536 conv=fsync 2>/dev/null
+    sync
+
+    echo "Verifying written image on ${target_dev}..."
+    readback_sha="$(dd if="$target_dev" bs=65536 iflag=fullblock 2>/dev/null | head -c "$expected_size" | sha256sum | awk '{print $1}')"
+    if [ "$readback_sha" != "$expected_sha" ]; then
+        echo "ERROR: read-back verification FAILED on ${target_dev}! Aborting slot switch." >&2
+        exit 1
+    fi
+
+    # Atomically write new bootstate (PENDING_SLOT with BOOT_TRIES=0 triggers auto-rollback on failure)
+    cat > /cfg/bootstate.tmp <<EOF
+ACTIVE_SLOT=${booted}
+PENDING_SLOT=${target_slot}
+BOOT_TRIES=0
+SLOT_A_VERSION=${SLOT_A_VERSION}
+SLOT_B_VERSION=${SLOT_B_VERSION}
+EOF
+    sync
+    mv /cfg/bootstate.tmp /cfg/bootstate
+    sync
+
+    echo "SUCCESS: Slot ${target_slot} (${ver}) verified and armed for next boot."
+    echo "Reboot to activate (auto-rollback to Slot ${booted} if boot fails)."
+}
+
+update_flash() {
+    bundle="$1"
+    [ -r "$bundle" ] || { echo "ERROR: bundle not readable: $bundle" >&2; exit 1; }
+    [ -c /dev/mtd0 ] && [ -c /dev/mtd1 ] || { echo "ERROR: /dev/mtd0 or /dev/mtd1 not present" >&2; exit 1; }
+    command -v flashcp >/dev/null 2>&1 || { echo "ERROR: flashcp not available" >&2; exit 1; }
+
+    remount_cfg rw
+    WORKDIR="/cfg/.ota_work"
+    [ -d /cfg ] || WORKDIR="/tmp/.ota_work"
+    rm -rf "$WORKDIR"
+    mkdir -p "$WORKDIR"
+    trap cleanup_work EXIT
+
+    gzip -dc "$bundle" | tar -xf - -C "$WORKDIR"
+    btype="$(json_get "$WORKDIR/manifest.json" "type")"
+    [ "$btype" = "nas200-flash-ota" ] || { echo "ERROR: wrong bundle type: $btype" >&2; exit 1; }
+
+    k_sha="$(json_get "$WORKDIR/manifest.json" "kernel_sha256")"
+    r_sha="$(json_get "$WORKDIR/manifest.json" "rootfs_sha256")"
+    k_sz="$(wc -c < "$WORKDIR/bzImage" | tr -d ' ')"
+    r_sz="$(wc -c < "$WORKDIR/rootfs.squashfs" | tr -d ' ')"
+
+    [ "$k_sz" -le 1835008 ] || { echo "ERROR: kernel exceeds mtd0 (1792 KiB)" >&2; exit 1; }
+    [ "$r_sz" -le 6291386 ] || { echo "ERROR: rootfs exceeds mtd1 (6143 KiB)" >&2; exit 1; }
+
+    [ "$(sha256sum "$WORKDIR/bzImage" | awk '{print $1}')" = "$k_sha" ] || { echo "ERROR: kernel SHA-256 mismatch" >&2; exit 1; }
+    [ "$(sha256sum "$WORKDIR/rootfs.squashfs" | awk '{print $1}')" = "$r_sha" ] || { echo "ERROR: rootfs SHA-256 mismatch" >&2; exit 1; }
+
+    echo "Flashing mtd0 (Kernel) — RedBoot mtd3 is untouched..."
+    flashcp -v "$WORKDIR/bzImage" /dev/mtd0
+    echo "Flashing mtd1 (Initrd/Rescue Rootfs)..."
+    flashcp -v "$WORKDIR/rootfs.squashfs" /dev/mtd1
+    sync
+    echo "SUCCESS: Flash Rescue updated cleanly. Reboot to apply."
+}
+
+case "${1:-}" in
+    usb)   [ $# -eq 2 ] || { echo "Usage: $0 usb <ota.tar.gz>" >&2; exit 1; }; update_usb "$2" ;;
+    flash) [ $# -eq 2 ] || { echo "Usage: $0 flash <flash-ota.tar.gz>" >&2; exit 1; }; update_flash "$2" ;;
+    *)
+        echo "Usage: $0 {usb <usb-ota.tar.gz>|flash <flash-ota.tar.gz>}" >&2
+        exit 1
+        ;;
+esac

@@ -1,0 +1,166 @@
+#!/bin/sh
+# NAS200+ SATA Storage & MD-RAID Manager (GPT / >2TB / ext4 / XFS aware)
+
+set -u
+
+get_os_disk() {
+    # Find the parent block device (e.g. sda) hosting PARTNAME=NAS200_CFG so we never treat the USB OS stick as a data HDD
+    for uev in /sys/class/block/*/uevent; do
+        [ -r "$uev" ] || continue
+        if grep -q '^PARTNAME=NAS200_CFG$' "$uev" 2>/dev/null; then
+            devname="$(sed -n 's/^DEVNAME=//p' "$uev")"
+            echo "$devname" | sed 's/[0-9]*$//'
+            return 0
+        fi
+    done
+    return 1
+}
+
+list_data_disks() {
+    os_disk="$(get_os_disk 2>/dev/null || true)"
+    root_dev="$(awk '$2=="/" {sub("^/dev/","",$1); sub("[0-9]*$","",$1); print $1; exit}' /proc/mounts 2>/dev/null || true)"
+    for d in /sys/block/sd*; do
+        [ -d "$d" ] || continue
+        name="$(basename "$d")"
+        [ "$name" = "$os_disk" ] && continue
+        [ "$name" = "$root_dev" ] && continue
+        # Skip zero-size devices
+        sz="$(cat "$d/size" 2>/dev/null || echo 0)"
+        [ "$sz" -gt 0 ] 2>/dev/null || continue
+        echo "$name"
+    done
+}
+
+cmd_mount() {
+    modprobe md_mod 2>/dev/null || true
+    modprobe raid1 2>/dev/null || true
+    modprobe raid0 2>/dev/null || true
+    modprobe xfs 2>/dev/null || true
+
+    # Assemble any existing MD RAID arrays on SATA drives
+    if command -v mdadm >/dev/null 2>&1; then
+        mdadm --assemble --scan --no-degraded 2>/dev/null || mdadm --assemble --scan 2>/dev/null || true
+    fi
+
+    mounted=0
+    # 1. Mount MD RAID arrays first
+    for md in /dev/md[0-9]*; do
+        [ -b "$md" ] || continue
+        case "$md" in *p[0-9]*) continue ;; esac
+        if [ "$mounted" -eq 0 ]; then
+            mp="/srv/data"
+        else
+            mp="/srv/$(basename "$md")"
+        fi
+        mkdir -p "$mp"
+        if ! grep -q " ${mp} " /proc/mounts; then
+            if mount -o noatime "$md" "$mp" 2>/dev/null; then
+                echo "nas200-storage: mounted $md at $mp"
+                mounted=$((mounted + 1))
+            fi
+        fi
+    done
+
+    # 2. Mount standalone ext4/xfs data partitions on non-OS SATA disks
+    idx=1
+    for disk in $(list_data_disks); do
+        for part in /dev/${disk}[0-9]*; do
+            [ -b "$part" ] || continue
+            # Skip partitions that belong to an active MD array
+            if grep -qw "$(basename "$part")" /proc/mdstat 2>/dev/null; then
+                continue
+            fi
+            if [ "$mounted" -eq 0 ] && [ "$idx" -eq 1 ]; then
+                mp="/srv/data"
+            else
+                mp="/srv/disk${idx}"
+            fi
+            mkdir -p "$mp"
+            if ! grep -q " ${mp} " /proc/mounts; then
+                if mount -o noatime "$part" "$mp" 2>/dev/null; then
+                    echo "nas200-storage: mounted $part at $mp"
+                    mounted=$((mounted + 1))
+                    idx=$((idx + 1))
+                fi
+            fi
+        done
+    done
+}
+
+cmd_umount() {
+    for mp in /srv/*; do
+        [ -d "$mp" ] || continue
+        if grep -q " ${mp} " /proc/mounts; then
+            umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
+        fi
+    done
+    if command -v mdadm >/dev/null 2>&1; then
+        mdadm --stop --scan 2>/dev/null || true
+    fi
+}
+
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | tr '\n' ' '
+}
+
+cmd_status_json() {
+    printf '{"disks":['
+    first=1
+    for disk in $(list_data_disks); do
+        [ "$first" -eq 1 ] || printf ','
+        first=0
+        sectors="$(cat "/sys/block/${disk}/size" 2>/dev/null || echo 0)"
+        gb="$(awk -v s="$sectors" 'BEGIN {printf "%.1f", s / 2097152}')"
+        model="$(cat "/sys/block/${disk}/device/model" 2>/dev/null | sed 's/ *$//' || echo "Unknown")"
+        smart="N/A"
+        temp="N/A"
+        if command -v smartctl >/dev/null 2>&1; then
+            sout="$(smartctl -n standby -H -A "/dev/${disk}" 2>/dev/null || true)"
+            if echo "$sout" | grep -qi "STANDBY"; then
+                smart="STANDBY"
+            elif echo "$sout" | grep -qi "PASSED"; then
+                smart="PASSED"
+            elif echo "$sout" | grep -qi "FAILED"; then
+                smart="FAILED"
+            fi
+            tval="$(echo "$sout" | awk '/Temperature_Celsius|Airflow_Temperature/ {print $10; exit}')"
+            [ -n "$tval" ] && temp="${tval}C"
+        fi
+        printf '{"dev":"/dev/%s","model":"%s","size_gb":%s,"smart":"%s","temp":"%s"}' \
+            "$disk" "$(json_escape "$model")" "$gb" "$smart" "$temp"
+    done
+    printf '],"mounts":['
+    first=1
+    df -Pm 2>/dev/null | awk '$6 ~ /^\/srv\// {print $1, $2, $3, $4, $5, $6}' | while read -r dev tot used avail pct mp; do
+        [ "$first" -eq 1 ] || printf ','
+        first=0
+        printf '{"dev":"%s","mount":"%s","total_mb":%s,"used_mb":%s,"avail_mb":%s,"use_pct":"%s"}' \
+            "$dev" "$mp" "$tot" "$used" "$avail" "$pct"
+    done
+    printf '],"mdstat":"'
+    if [ -r /proc/mdstat ]; then
+        json_escape "$(tr '\n' ';' < /proc/mdstat)"
+    fi
+    printf '"}'
+}
+
+case "${1:-status}" in
+    mount)  cmd_mount ;;
+    umount) cmd_umount ;;
+    json)   cmd_status_json ;;
+    status)
+        echo "=== Data Disks ==="
+        for disk in $(list_data_disks); do
+            sectors="$(cat "/sys/block/${disk}/size" 2>/dev/null || echo 0)"
+            echo "/dev/${disk}: $((sectors / 2097152)) GiB ($(cat "/sys/block/${disk}/device/model" 2>/dev/null))"
+        done
+        echo "=== Mounted Volumes ==="
+        df -h /srv/* 2>/dev/null || echo "(none mounted)"
+        echo "=== RAID (/proc/mdstat) ==="
+        cat /proc/mdstat 2>/dev/null || echo "(md not loaded)"
+        ;;
+    *)
+        echo "Usage: $0 {mount|umount|status|json}" >&2
+        exit 1
+        ;;
+esac

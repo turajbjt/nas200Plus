@@ -1,0 +1,17 @@
+#!/bin/sh
+# S50storage: Auto-mount SATA RAID/ext4/XFS volumes (skipped in Rescue unless manually invoked)
+
+case "$1" in
+    start)
+        profile="flash"
+        [ -r /etc/nas200-release ] && . /etc/nas200-release
+        if [ "${NAS200_PROFILE:-flash}" = "usb" ]; then
+            nas200-storage mount
+        else
+            echo "S50storage: Flash Rescue mode — SATA drives left unmounted (run 'nas200-storage mount' if needed)."
+        fi
+        ;;
+    stop)
+        nas200-storage umount
+        ;;
+esac

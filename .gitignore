@@ -1,0 +1,23 @@
+# Build outputs & caches
+out/
+dl/
+buildroot-src/
+.ccache/
+
+# Generated firmware & disk images
+*.bin
+!assets/redboot.bin
+*.img
+*.img.gz
+*.tar.gz
+*.sha256
+
+# Original vendor tarball (keep local, do not commit 198 MB blob)
+nasi200-164.tar.bz2
+
+# Python / editor
+__pycache__/
+*.pyc
+.pytest_cache/
+*.swp
+*~

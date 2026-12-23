@@ -1,0 +1,28 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+Copyright (C) 1989, 1991 Free Software Foundation, Inc.
+51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
+
+Everyone is permitted to copy and distribute verbatim copies
+of this license document, but changing it is not allowed.
+
+This project (NAS200+) is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License as published by
+the Free Software Foundation; version 2 of the License.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, see <https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>.
+
+Third-Party Components:
+- Linux kernel: GPL-2.0-only
+- Buildroot: GPL-2.0-or-later
+- BusyBox, mdadm, e2fsprogs, xfsprogs, smartmontools, mtd-utils, gesftpserver: GPL-2.0+
+- Dropbear: MIT
+- musl: MIT
+- assets/redboot.bin: eCos / RedBoot (GPL-2.0 with eCos exception), from Linksys NAS200 V3.4R62 GPL release

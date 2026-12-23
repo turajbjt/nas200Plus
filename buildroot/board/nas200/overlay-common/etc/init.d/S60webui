@@ -1,0 +1,22 @@
+#!/bin/sh
+# S60webui: Minimal BusyBox HTTPd admin UI (private trusted LAN, Basic Auth)
+
+CONF="/run/httpd.conf"
+
+start_web() {
+    if [ -r /cfg/config/httpd.conf ] && grep -q '^/:' /cfg/config/httpd.conf 2>/dev/null; then
+        cp -f /cfg/config/httpd.conf "$CONF"
+    else
+        # Default Basic Auth: admin / nas200 (changeable in Web UI)
+        printf '/:admin:nas200\n' > "$CONF"
+    fi
+    chmod 600 "$CONF"
+    echo "Starting minimal Web UI on port 80..."
+    httpd -p 80 -h /www -c "$CONF"
+}
+
+case "$1" in
+    start)   start_web ;;
+    stop)    killall httpd 2>/dev/null || true ;;
+    restart) "$0" stop; sleep 1; "$0" start ;;
+esac

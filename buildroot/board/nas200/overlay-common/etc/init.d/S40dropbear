@@ -1,0 +1,64 @@
+#!/bin/sh
+# S40dropbear: Persistent SSH/SCP/SFTP server (Ed25519 host key stored in /cfg/ssh)
+
+PIDFILE="/run/dropbear.pid"
+
+remount_cfg() {
+    grep -q ' /cfg ' /proc/mounts && mount -o "remount,$1" /cfg 2>/dev/null || true
+}
+
+start_ssh() {
+    mkdir -p /run/dropbear
+    if [ ! -f /cfg/ssh/dropbear_ed25519_host_key ]; then
+        remount_cfg rw
+        mkdir -p /cfg/ssh
+        dropbearkey -t ed25519 -f /cfg/ssh/dropbear_ed25519_host_key >/dev/null 2>&1 || true
+        chmod 600 /cfg/ssh/dropbear_ed25519_host_key 2>/dev/null || true
+        sync
+        remount_cfg ro
+    fi
+
+    cp -f /cfg/ssh/dropbear_*_host_key /run/dropbear/ 2>/dev/null || true
+    chmod 600 /run/dropbear/dropbear_*_host_key 2>/dev/null || true
+
+    # Sync authorized_keys from persistent /cfg/ssh
+    if [ -f /cfg/ssh/authorized_keys ]; then
+        cp -f /cfg/ssh/authorized_keys /run/root_authorized_keys
+        chmod 600 /run/root_authorized_keys
+    else
+        : > /run/root_authorized_keys
+        chmod 600 /run/root_authorized_keys
+    fi
+
+    # Ensure root has a usable initial password ("nas200") on first boot unless customized in /cfg/config/root.passhash
+    if [ -r /cfg/config/root.passhash ]; then
+        hash="$(cat /cfg/config/root.passhash)"
+        echo "root:${hash}" | chpasswd -e 2>/dev/null || true
+    else
+        echo "root:nas200" | chpasswd 2>/dev/null || true
+    fi
+
+    OPTS="-R -p 22 -P ${PIDFILE}"
+    # If user explicitly disabled password auth (and has authorized_keys), enforce key-only login
+    if [ -r /cfg/config/ssh.conf ]; then
+        . /cfg/config/ssh.conf
+        if [ "${PASSWORD_AUTH:-yes}" = "no" ] && [ -s /run/root_authorized_keys ]; then
+            OPTS="${OPTS} -s"
+        fi
+    fi
+
+    echo "Starting Dropbear SSH/SCP/SFTP..."
+    dropbear $OPTS
+}
+
+case "$1" in
+    start)   start_ssh ;;
+    stop)
+        [ -r "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null || killall dropbear 2>/dev/null || true
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+esac

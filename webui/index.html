@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NAS200+ Control</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>NAS200+ <span id="badge" class="badge">...</span></h1>
+  <div id="meta" class="muted">Loading system status...</div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>System</h2>
+    <div id="sys-grid" class="kv"></div>
+    <div class="actions">
+      <button onclick="doPower('fan_toggle')">Toggle Fan</button>
+      <button onclick="doPower('reboot')">Reboot</button>
+      <button class="danger" onclick="doPower('poweroff')">Power Off</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Storage &amp; RAID</h2>
+    <div id="disks"></div>
+    <pre id="mdstat" class="mono"></pre>
+    <div class="actions">
+      <button onclick="doStorage('mount')">Scan &amp; Mount</button>
+      <button onclick="loadStatus()">Refresh</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Network</h2>
+    <form id="net-form" onsubmit="saveNet(event)">
+      <label>Hostname <input name="hostname" id="f-host"></label>
+      <label>Mode
+        <select name="mode" id="f-mode">
+          <option value="dhcp">DHCP (with static fallback)</option>
+          <option value="static">Static IP</option>
+        </select>
+      </label>
+      <label>IP Address <input name="ipaddr" id="f-ip"></label>
+      <label>Netmask <input name="netmask" id="f-mask"></label>
+      <label>Gateway <input name="gateway" id="f-gw"></label>
+      <label>DNS <input name="dns" id="f-dns"></label>
+      <label>NTP Server <input name="ntp" id="f-ntp"></label>
+      <button type="submit">Save Network</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>SSH / SFTP Access</h2>
+    <form id="ssh-form" onsubmit="saveSsh(event)">
+      <label>Root Authorized Keys (Ed25519 recommended)
+        <textarea name="keys" id="f-keys" rows="4" placeholder="ssh-ed25519 AAAA..."></textarea>
+      </label>
+      <label>New Root SSH Password (leave blank to keep)
+        <input type="password" name="rootpass" id="f-rpass">
+      </label>
+      <label>New Web Admin Password (leave blank to keep)
+        <input type="password" name="webpass" id="f-wpass">
+      </label>
+      <label class="inline">
+        <input type="checkbox" name="keyonly" id="f-keyonly"> Disable SSH password auth (key-only)
+      </label>
+      <button type="submit">Save Access</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Firmware Update (Atomic A/B)</h2>
+    <p class="muted">Upload a verified <code>.tar.gz</code> USB A/B OTA bundle (or Flash Rescue OTA). SHA-256 is verified before and after writing; RedBoot is never modified.</p>
+    <form id="ota-form" onsubmit="uploadOta(event)">
+      <label>Update Target
+        <select id="ota-target">
+          <option value="usb">USB OS Slot A/B (Recommended)</option>
+          <option value="flash">Internal Flash Rescue (mtd0+mtd1)</option>
+        </select>
+      </label>
+      <label>OTA Bundle (.tar.gz)
+        <input type="file" id="ota-file" accept=".gz,.tar.gz" required>
+      </label>
+      <button type="submit" id="ota-btn">Upload &amp; Stage Update</button>
+    </form>
+    <pre id="ota-log" class="mono"></pre>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+function toast(msg, err) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = err ? 'show err' : 'show';
+  setTimeout(() => t.className = '', 4500);
+}
+async function api(action, body, isRaw) {
+  const opts = body !== undefined ? { method: 'POST', body } : { method: 'GET' };
+  if (!isRaw && body !== undefined) opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+  const r = await fetch('/cgi-bin/api.cgi?action=' + encodeURIComponent(action), opts);
+  const txt = await r.text();
+  try { return JSON.parse(txt); } catch { return { ok: r.ok, message: txt }; }
+}
+async function loadStatus() {
+  const d = await api('status');
+  if (!d || !d.version) return;
+  $('badge').textContent = d.profile === 'usb' ? ('USB SLOT ' + d.slot) : 'FLASH RESCUE';
+  $('badge').className = 'badge ' + (d.profile === 'usb' ? 'ok' : 'warn');
+  $('meta').textContent = `${d.hostname} • v${d.version} • Kernel ${d.kernel} • IP ${d.ip} (${d.mac})`;
+  $('sys-grid').innerHTML = [
+    ['Uptime', d.uptime],
+    ['RAM Used / Total', `${d.mem_used_mb} / ${d.mem_total_mb} MB`],
+    ['Swap Used / Total', `${d.swap_used_mb} / ${d.swap_total_mb} MB`],
+    ['Fan', d.fan],
+    ['Active / Pending Slot', `${d.active_slot} / ${d.pending_slot || 'none'}`],
+    ['Slot A / B Versions', `${d.slot_a_ver} / ${d.slot_b_ver}`]
+  ].map(([k,v]) => `<div><span class="k">${k}</span><span class="v">${v}</span></div>`).join('');
+
+  const st = d.storage || { disks: [], mounts: [], mdstat: '' };
+  let html = '<table><tr><th>Device</th><th>Model</th><th>Size</th><th>SMART</th><th>Temp</th></tr>';
+  for (const x of (st.disks || [])) {
+    html += `<tr><td>${x.dev}</td><td>${x.model}</td><td>${x.size_gb} GiB</td><td>${x.smart}</td><td>${x.temp}</td></tr>`;
+  }
+  html += '</table>';
+  if ((st.mounts || []).length) {
+    html += '<table><tr><th>Mount</th><th>Device</th><th>Used / Total</th><th>Use%</th></tr>';
+    for (const m of st.mounts) {
+      html += `<tr><td>${m.mount}</td><td>${m.dev}</td><td>${m.used_mb} / ${m.total_mb} MB</td><td>${m.use_pct}</td></tr>`;
+    }
+    html += '</table>';
+  }
+  $('disks').innerHTML = html;
+  $('mdstat').textContent = (st.mdstat || 'No MD RAID arrays').replace(/;/g, '\n');
+
+  if (d.net) {
+    $('f-host').value = d.net.hostname || '';
+    $('f-mode').value = d.net.mode || 'dhcp';
+    $('f-ip').value = d.net.ipaddr || '';
+    $('f-mask').value = d.net.netmask || '';
+    $('f-gw').value = d.net.gateway || '';
+    $('f-dns').value = d.net.dns || '';
+    $('f-ntp').value = d.net.ntp || '';
+  }
+  if (d.ssh) {
+    $('f-keys').value = d.ssh.keys || '';
+    $('f-keyonly').checked = d.ssh.password_auth === 'no';
+  }
+}
+async function saveNet(e) {
+  e.preventDefault();
+  const fd = new URLSearchParams(new FormData(e.target));
+  const r = await api('network', fd.toString());
+  toast(r.message || 'Network saved', !r.ok);
+}
+async function saveSsh(e) {
+  e.preventDefault();
+  const fd = new URLSearchParams(new FormData(e.target));
+  const r = await api('ssh', fd.toString());
+  $('f-rpass').value = ''; $('f-wpass').value = '';
+  toast(r.message || 'Access updated', !r.ok);
+}
+async function doPower(cmd) {
+  if ((cmd === 'reboot' || cmd === 'poweroff') && !confirm(`Confirm ${cmd}?`)) return;
+  const r = await api('power', 'cmd=' + encodeURIComponent(cmd));
+  toast(r.message || cmd, !r.ok);
+  setTimeout(loadStatus, 1000);
+}
+async function doStorage(cmd) {
+  const r = await api('storage', 'cmd=' + encodeURIComponent(cmd));
+  toast(r.message || 'Done', !r.ok);
+  loadStatus();
+}
+async function uploadOta(e) {
+  e.preventDefault();
+  const file = $('ota-file').files[0];
+  if (!file) return;
+  const target = $('ota-target').value;
+  $('ota-btn').disabled = true;
+  $('ota-log').textContent = `Uploading ${file.name} (${Math.round(file.size/1024)} KiB)...`;
+  const r = await api('update_' + target, file, true);
+  $('ota-log').textContent = r.message || JSON.stringify(r);
+  $('ota-btn').disabled = false;
+  toast(r.ok ? 'Update staged — reboot to apply' : 'Update failed', !r.ok);
+  loadStatus();
+}
+loadStatus();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+From: NAS200+ Build System <nas200@local>
+Subject: [PATCH] mdadm.h: include <libgen.h> for POSIX basename() on musl + GCC 14
+
+musl only declares basename() in <libgen.h> (unlike glibc's GNU extension in
+<string.h>). GCC 14 treats implicit function declarations as hard errors.
+
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -46,6 +46,7 @@
+ #include	<stdio.h>
+ #include	<errno.h>
+ #include	<string.h>
++#include	<libgen.h>
+ #include	<syslog.h>
+ #include	<stdbool.h>
+ #include	<signal.h>

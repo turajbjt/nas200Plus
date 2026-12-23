@@ -1,0 +1,147 @@
+#!/bin/sh
+# NAS200+ PID-1 Pre-Init (Flash Rescue -> Tier 3 USB A/B Pivot Engine)
+#
+# 1. Probes USB/SCSI block devices for GPT partition PARTNAME=NAS200_CFG.
+# 2. Evaluates /mnt/cfg/bootstate with automatic A/B rollback (max 2 failed tries).
+# 3. Activates PARTNAME=NAS200_SWAP (prevents 32 MB RAM OOM).
+# 4. Mounts PARTNAME=NAS200_ROOTA or B (SquashFS RO), moves /mnt/cfg -> /mnt/newroot/cfg (RO),
+#    and executes pivot_root + exec chroot . /sbin/init as PID 1.
+# 5. On any failure or if `nas200.rescue=1` is passed, cleanly execs Flash Rescue /sbin/init.busybox.
+
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+
+fallback_rescue() {
+    echo "NAS200+ preinit: $1 -> booting Flash Rescue OS."
+    umount /mnt/newroot 2>/dev/null || true
+    umount /mnt/cfg 2>/dev/null || true
+    exec /bin/busybox init
+}
+
+find_part_by_label() {
+    target="$1"
+    for uev in /sys/class/block/*/uevent; do
+        [ -r "$uev" ] || continue
+        if grep -q "^PARTNAME=${target}\$" "$uev" 2>/dev/null; then
+            dev="$(sed -n 's/^DEVNAME=//p' "$uev")"
+            echo "/dev/${dev}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Check explicit rescue override on kernel command line
+if grep -qw 'nas200.rescue=1' /proc/cmdline 2>/dev/null; then
+    fallback_rescue "nas200.rescue=1 requested"
+fi
+
+# Load USB host, USB storage, and ext4 modules from Flash Rescue /lib/modules
+for mod in usb-common usbcore ehci-hcd ehci-pci ohci-hcd ohci-pci uhci-hcd usb-storage ext4; do
+    modprobe "$mod" 2>/dev/null || true
+done
+
+echo "NAS200+ preinit: probing for Tier 3 USB OS drive (up to 6s)..."
+cfg_dev=""
+tries=0
+while [ "$tries" -lt 12 ]; do
+    cfg_dev="$(find_part_by_label NAS200_CFG 2>/dev/null || true)"
+    [ -n "$cfg_dev" ] && [ -b "$cfg_dev" ] && break
+    usleep 500000 2>/dev/null || sleep 1
+    tries=$((tries + 1))
+done
+
+[ -n "$cfg_dev" ] || fallback_rescue "no NAS200_CFG USB drive detected"
+
+echo "NAS200+ preinit: found config partition at ${cfg_dev}"
+# Quick filesystem check before mounting config
+e2fsck -p "$cfg_dev" >/dev/null 2>&1 || true
+mount -t ext4 -o rw,noatime "$cfg_dev" /mnt/cfg || fallback_rescue "failed to mount ${cfg_dev}"
+
+# Read A/B bootstate
+ACTIVE_SLOT="A"
+PENDING_SLOT=""
+BOOT_TRIES="0"
+SLOT_A_VERSION="unknown"
+SLOT_B_VERSION="unknown"
+[ -r /mnt/cfg/bootstate ] && . /mnt/cfg/bootstate
+
+TARGET_SLOT="$ACTIVE_SLOT"
+if [ -n "$PENDING_SLOT" ]; then
+    if [ "$BOOT_TRIES" -lt 2 ] 2>/dev/null; then
+        BOOT_TRIES=$((BOOT_TRIES + 1))
+        TARGET_SLOT="$PENDING_SLOT"
+        echo "NAS200+ preinit: trying pending Slot ${TARGET_SLOT} (attempt ${BOOT_TRIES}/2)"
+        cat > /mnt/cfg/bootstate.tmp <<EOF
+ACTIVE_SLOT=${ACTIVE_SLOT}
+PENDING_SLOT=${PENDING_SLOT}
+BOOT_TRIES=${BOOT_TRIES}
+SLOT_A_VERSION=${SLOT_A_VERSION}
+SLOT_B_VERSION=${SLOT_B_VERSION}
+EOF
+        sync
+        mv /mnt/cfg/bootstate.tmp /mnt/cfg/bootstate
+        sync
+    else
+        echo "NAS200+ preinit: Slot ${PENDING_SLOT} failed 2 boot attempts -> ROLLING BACK to Slot ${ACTIVE_SLOT}!"
+        TARGET_SLOT="$ACTIVE_SLOT"
+        cat > /mnt/cfg/bootstate.tmp <<EOF
+ACTIVE_SLOT=${ACTIVE_SLOT}
+PENDING_SLOT=
+BOOT_TRIES=0
+SLOT_A_VERSION=${SLOT_A_VERSION}
+SLOT_B_VERSION=${SLOT_B_VERSION}
+EOF
+        sync
+        mv /mnt/cfg/bootstate.tmp /mnt/cfg/bootstate
+        sync
+    fi
+fi
+
+# Locate and mount target rootfs slot (with fallback to other slot if target corrupt)
+try_mount_slot() {
+    slot="$1"
+    rdev="$(find_part_by_label "NAS200_ROOT${slot}" 2>/dev/null || true)"
+    [ -n "$rdev" ] && [ -b "$rdev" ] || return 1
+    mount -t squashfs -o ro "$rdev" /mnt/newroot 2>/dev/null || return 1
+    [ -x /mnt/newroot/sbin/init ] || { umount /mnt/newroot 2>/dev/null || true; return 1; }
+    return 0
+}
+
+BOOTED_SLOT="$TARGET_SLOT"
+if ! try_mount_slot "$BOOTED_SLOT"; then
+    alt="B"
+    [ "$BOOTED_SLOT" = "B" ] && alt="A"
+    echo "NAS200+ preinit: Slot ${BOOTED_SLOT} unmountable, trying fallback Slot ${alt}..."
+    if try_mount_slot "$alt"; then
+        BOOTED_SLOT="$alt"
+    else
+        fallback_rescue "neither USB Slot A nor Slot B could be mounted"
+    fi
+fi
+
+# Record booted slot for S10nas200-hw / S99bootconfirm and remount config RO for power-loss safety
+printf '%s\n' "$BOOTED_SLOT" > /mnt/cfg/.booted_slot
+sync
+mount -o remount,ro /mnt/cfg 2>/dev/null || true
+
+# Activate USB swap partition early (critical for 32 MB RAM!)
+swap_dev="$(find_part_by_label NAS200_SWAP 2>/dev/null || true)"
+if [ -n "$swap_dev" ] && [ -b "$swap_dev" ]; then
+    swapon "$swap_dev" 2>/dev/null && echo "NAS200+ preinit: swap active on ${swap_dev}"
+fi
+
+# Move /cfg, /proc, /sys, then /dev last into new root and pivot PID 1!
+mkdir -p /mnt/newroot/oldroot /mnt/newroot/cfg 2>/dev/null || true
+mount --move /mnt/cfg /mnt/newroot/cfg || fallback_rescue "failed to move /cfg"
+mount --move /proc /mnt/newroot/proc 2>/dev/null || true
+mount --move /sys /mnt/newroot/sys 2>/dev/null || true
+mount --move /dev /mnt/newroot/dev 2>/dev/null || true
+
+echo "NAS200+ preinit: pivoting to USB Slot ${BOOTED_SLOT}..."
+cd /mnt/newroot
+pivot_root . oldroot || fallback_rescue "pivot_root failed"
+exec chroot . /sbin/init </dev/console >/dev/console 2>&1

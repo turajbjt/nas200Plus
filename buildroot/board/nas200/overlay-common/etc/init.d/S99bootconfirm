@@ -1,0 +1,42 @@
+#!/bin/sh
+# S99bootconfirm: Confirm healthy boot & commit A/B USB slot promotion
+
+case "$1" in
+    start)
+        NAS200_PROFILE="flash"
+        [ -r /etc/nas200-release ] && . /etc/nas200-release
+
+        if [ "$NAS200_PROFILE" = "usb" ] && grep -q ' /cfg ' /proc/mounts && [ -r /cfg/bootstate ]; then
+            ACTIVE_SLOT="A"
+            PENDING_SLOT=""
+            BOOT_TRIES="0"
+            SLOT_A_VERSION="unknown"
+            SLOT_B_VERSION="unknown"
+            . /cfg/bootstate
+
+            booted="$(cat /run/booted_slot 2>/dev/null || echo "$ACTIVE_SLOT")"
+            # Confirm core daemons are alive before promoting a pending A/B update
+            if [ -n "$PENDING_SLOT" ] && [ "$PENDING_SLOT" = "$booted" ] && pidof dropbear >/dev/null 2>&1; then
+                mount -o remount,rw /cfg 2>/dev/null || true
+                cat > /cfg/bootstate.tmp <<EOF
+ACTIVE_SLOT=${booted}
+PENDING_SLOT=
+BOOT_TRIES=0
+SLOT_A_VERSION=${SLOT_A_VERSION}
+SLOT_B_VERSION=${SLOT_B_VERSION}
+EOF
+                sync
+                mv /cfg/bootstate.tmp /cfg/bootstate
+                sync
+                mount -o remount,ro /cfg 2>/dev/null || true
+                echo "S99bootconfirm: promoted Slot ${booted} to ACTIVE_SLOT!"
+            fi
+            nas200-hw led ready
+            nas200-hw beep 1
+        else
+            # Flash Rescue mode: keep error/amber LED so operator knows USB OS isn't active
+            nas200-hw led rescue
+            nas200-hw beep 2
+        fi
+        ;;
+esac

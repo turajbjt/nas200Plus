@@ -1,0 +1,7 @@
+# NAS200+ fstab (capped tmpfs sizes for 32 MB RAM safety)
+proc            /proc           proc    defaults                0 0
+sysfs           /sys            sysfs   defaults                0 0
+devpts          /dev/pts        devpts  gid=5,mode=620          0 0
+tmpfs           /run            tmpfs   mode=0755,size=4m       0 0
+tmpfs           /tmp            tmpfs   mode=1777,size=8m       0 0
+tmpfs           /var/log        tmpfs   mode=0755,size=2m       0 0
