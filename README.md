@@ -1,4 +1,15 @@
-# NAS200+ — Modernized Firmware for the Linksys NAS200
+# NAS200+ — Modernized Firmware for the Linksys NAS200 **(BETA)**
+
+> [!WARNING]
+> **STATUS: BETA — USE AT YOUR OWN RISK**
+>
+> This project is currently in **BETA**. While the Linux 6.12 LTS kernel, Buildroot 2026.02 LTS images, SSH/SCP/SFTP stack, minimal Web UI, atomic USB A/B OTA updates, automatic rollback, and Flash Rescue fallback are all verified end-to-end under **`qemu-system-i386 -cpu 486 -m 32`**, **real physical Linksys NAS200 hardware bring-up and long-term soak testing are still in progress.**
+>
+> Before flashing any physical NAS200:
+> - **Have a 3.3V USB-to-TTL serial adapter (`38400 8N1`) on hand** and test **RAM-booting `bzImage` via RedBoot TFTP first** ([docs/RECOVERY.md](docs/RECOVERY.md)) before writing anything to internal NOR flash.
+> - **Back up all data** from your SATA drives first — never test beta firmware on drives holding your only copy of important data.
+> - **Private trusted LAN/VLAN only:** the minimal Web UI runs over plain HTTP (Basic Auth) with no TLS and must **never** be exposed directly to the public internet.
+> - **No warranty:** this software is provided **AS-IS** under the GPL-2.0 license; you are solely responsible for any hardware or data loss.
 
 **NAS200+** is a clean, reproducible **Linux 6.12 LTS + Buildroot 2026.02 LTS** firmware and atomic A/B update system designed to bring legacy **Linksys NAS200** devices (RDC R3210 i486SX, 32 MB RAM, 8 MB NOR flash, dual SATA bays) back into reliable private-network production use.
 
