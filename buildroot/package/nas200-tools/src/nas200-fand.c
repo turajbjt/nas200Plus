@@ -126,8 +126,10 @@ static int check_disk_full(int threshold_pct)
 static void ctl(const char *arg)
 {
 	char cmd[96];
+	int rc;
 	snprintf(cmd, sizeof(cmd), "/usr/bin/nas200-ctl %s >/dev/null 2>&1", arg);
-	(void)system(cmd);
+	rc = system(cmd);
+	(void)rc;
 }
 
 int main(void)

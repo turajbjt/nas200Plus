@@ -18,7 +18,7 @@ jobs:
     name: Shell, Python, JS, C & Unit Checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Shell syntax check (POSIX sh -n / bash -n)
         run: |
@@ -57,7 +57,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install host QEMU & disk tools
         run: |
@@ -65,7 +65,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs fdisk util-linux openssh-client curl
 
       - name: Cache Buildroot downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: dl
           key: nas200plus-dl-${{ hashFiles('buildroot/configs/*_defconfig', 'docker/Dockerfile') }}
@@ -81,7 +81,7 @@ jobs:
         run: make test-qemu
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nas200-plus-firmware
           path: out/release/*
