@@ -19,19 +19,26 @@ All legacy 2006–2008 bloat and insecure daemons (Samba 3.0, bftpd, TwonkyMedia
 
 ## Key Features
 
-* **Modern LTS Kernel on 486SX Silicon:** **Linux 6.12 LTS** (the final mainline LTS series with native `CONFIG_M486SX`, `CONFIG_MATH_EMULATION`, `CONFIG_X86_RDC321X`, `CONFIG_R6040`, `CONFIG_GPIO_RDC321X`, and `CONFIG_RDC321X_WDT`), XZ-compressed to **`1.62 MiB`** (fitting inside the `1.75 MiB` `mtd0` slot with `175 KiB` free).
+* **Modern LTS Kernel & Platform Support on 486SX Silicon:** **Linux 6.12 LTS** with native `CONFIG_M486SX`, `CONFIG_MATH_EMULATION`, `CONFIG_X86_RDC321X`, RedBoot `0x0201` legacy boot-protocol fixup (`head_32.S`), `arch/x86/platform/nas200` (PCI IRQ routing, 4-partition NOR flash with read-only RedBoot, `leds-gpio` front-panel LEDs/fan/buzzer, IRQ button inputs, Seiko S-35390A I²C RTC, hardware `pm_power_off`), `CONFIG_R6040`, `CONFIG_RDC321X_WDT`, and 16 MiB ZRAM swap.
 * **Tier 3 Architecture (Immutable Flash Rescue + USB A/B OS):**
-  * **Internal 8 MB NOR Flash** holds a read-only **Flash Rescue / Bootstrap OS** (`2.62 MiB` SquashFS-XZ). Once flashed, internal NOR flash rarely needs writing again. **`mtd3` (RedBoot) is mounted read-only in the kernel and never touched by runtime updates.**
-  * **External USB Drive (`>= 1 GB`):** Provides **128 MiB persistent Config (`NAS200_CFG`, mounted read-only except during saves)**, **256 MiB Swap (`NAS200_SWAP`)** to eliminate 32 MB RAM OOMs during `fsck`/`mdadm`, and **dual 256 MiB OS slots (`NAS200_ROOTA` / `NAS200_ROOTB`)** for atomic updates with automatic 2-attempt rollback and hardware watchdog protection.
+  * **Internal 8 MB NOR Flash** holds a read-only **Flash Rescue / Bootstrap OS** (SquashFS-XZ). Once flashed, internal NOR flash rarely needs writing again. **`mtd3` (RedBoot) is mounted read-only in the kernel and never touched by runtime updates.**
+  * **External USB Drive (`>= 1 GB`):** Provides **128 MiB persistent Config (`NAS200_CFG`, mounted read-only except during saves)**, **256 MiB Swap (`NAS200_SWAP`)** + **16 MiB ZRAM** to eliminate 32 MB RAM OOMs during `fsck`/`mdadm`, and **dual 256 MiB OS slots (`NAS200_ROOTA` / `NAS200_ROOTB`)** for atomic updates with automatic 2-attempt rollback and hardware watchdog protection.
   * **Automatic Fallback:** If the USB stick is missing or fails to boot, the unit falls back seamlessly to Flash Rescue with SSH/SFTP and the recovery Web UI.
-* **2 TB+ SATA Drive & RAID Support:** Full GPT (`CONFIG_EFI_PARTITION`) + 48-bit LBA via `sata_sil` (SiL3512), `mdadm` (RAID-1 / RAID-0), `ext4`, `XFS`, `smartmontools`, and `hdparm`.
+* **2 TB+ SATA Drive, RAID & CLI Diagnostics:** Full GPT (`CONFIG_EFI_PARTITION`, `sgdisk`) + 48-bit LBA via `sata_sil` (SiL3512), `mdadm` (RAID-1 / RAID-0, live `mdadm --detail`, scrub), `ext4`, `XFS`, `FAT32`/`exFAT`, `smartmontools`, `hdparm` spindown, opt-in kernel **NFSv3** & `rsyncd`, plus `htop`, `iftop`, `ncdu`, and `iperf3` on the USB OS.
 * **Minimal Attack Surface (Private Network):**
-  * **Dropbear** (Ed25519 host keys persisted on `/cfg`, ChaCha20-Poly1305 / AES-CTR, ML-KEM768/X25519 KEX) + **`gesftpserver`** (`/usr/libexec/sftp-server`) + **`rsync`**.
-  * **Zero-framework HTTP Web UI** (BusyBox `httpd`, Basic Auth, ~16 KB total) for system/RAM/swap/slot status, SMART/RAID health, network & SSH key management, fan/power controls, and SHA-256 verified OTA uploads.
+  * **Dropbear** tuned for i486SX (`Ed25519`, `Curve25519`, `ChaCha20-Poly1305`, TCP/agent forwarding disabled `-j -k`, 30-min idle timeout) + **`gesftpserver`** (`/usr/libexec/sftp-server`) + **`rsync`**.
+  * **Zero-dependency C hardware daemons (`nas200-tools`):** `nas200-ctl`, `nas200-buttond`, `nas200-fand` (smart fan & disk LEDs), and `nas200-mdnsd` (`<hostname>.local` mDNS responder).
+  * **Reliable NTP & Health Monitoring:** Boot-order NTP step-sync with DHCP option 42, build-epoch floor, Seiko RTC writeback, 15-min cron watchdog, periodic RAID/SMART/temperature/capacity health monitor with optional LAN SMTP alerts, and hardened `sysctl.conf` tuning.
+  * **Zero-framework HTTP Web UI** (BusyBox `httpd`, RFC1918 private-LAN IP ACL, Basic Auth, strict server-side input validation, DOM-safe rendering) for system/RAM/swap/slot status, SMART/RAID detail & scrub/spindown, network & SSH key/password management, manual UTC clock & NTP sync, SMTP health alerts, live logs & sanitized diagnostic bundle downloads, and SHA-256 verified OTA uploads.
+* **Optional Tier 3 USB OS Services (Zero Idle RAM When Disabled):**
+  * **Headless Download Manager (`nas200-dl`):** Web-UI-invoked overnight background downloader (`curl` + `mbedTLS` + CA certs, resume-capable, optional rate limit) streaming directly to `/srv/data/downloads`.
+  * **Lightweight Media Streaming (`MiniDLNA` / ReadyMedia):** Opt-in UPnP-AV/DLNA server on port `8200` (zero transcoding; SQLite cache stored on SATA `/srv/data/.minidlna`, rescan triggered from Web UI).
+  * **Real-Time & Historical Telemetry (`nas200-telemetry`):** Zero-bloat 120-sample CSV ring buffer (CPU, RAM, Swap, `eth0` RX/TX KB/s) rendered via pure client-side inline SVG charts with optional live 5s polling.
+  * **USB Hardware Expansion & Character LCDs (`LCDproc` + `nas200-lcdd`):** Modular USB-to-serial drivers (`ftdi_sio`, `cp210x`, `ch341`, `pl2303`, `cdc-acm`), `lsusb`, `mdev` hotplug hooks (`/cfg/config/usb-hook.sh`), plus direct USB-serial or `LCDproc` (`hd44780`, `CFontz`, `MtxOrb`) display of live IP, slot, CPU/RAM, RAID sync, and drive temps.
 * **Rock-Solid Build & Pre-Hardware CI:**
   * Pinned **Docker + Buildroot 2026.02.3 LTS** (`i486-linux-musl`, GCC 14) build container — zero host drift, no `sudo` hacks.
-  * Native Python firmware packer ([tools/mkfw.py](tools/mkfw.py)) with unit tests and strict `mtd0`/`mtd1` bounds checks.
-  * Automated **5-stage QEMU test harness** ([tools/qemu_test.sh](tools/qemu_test.sh)) emulating `-cpu 486 -m 32` to verify boot, swap, SATA mount, SSH/SCP/SFTP, Web UI config persistence, atomic A/B OTA promotion, automatic A/B rollback, and Flash Rescue fallback.
+  * Native Python firmware packer ([tools/mkfw.py](tools/mkfw.py)) with unit tests, GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)), and strict `mtd0`/`mtd1` bounds checks.
+  * Automated **5-stage QEMU test harness** ([tools/qemu_test.sh](tools/qemu_test.sh)) emulating `-cpu 486 -m 32` to verify boot, swap, SATA mount, SSH/SCP/SFTP, Web UI config persistence & filtering, atomic A/B OTA promotion, automatic A/B rollback, and Flash Rescue fallback.
 
 ---
 
@@ -80,7 +87,8 @@ All legacy 2006–2008 bloat and insecure daemons (Samba 3.0, bftpd, TwonkyMedia
 make docker
 
 # Build both Flash Rescue (.bin + flash OTA) and Tier 3 USB A/B OS (.img + USB OTA)
-make all VERSION=0.1.0
+# Default version is read from VERSION (currently 0.3.0)
+make all
 ```
 *(First cold build compiles the `i486-musl` toolchain and Linux 6.12 LTS kernel; subsequent builds reuse `dl/` and `.ccache/` and finish in seconds to a few minutes.)*
 
@@ -108,12 +116,12 @@ make test-qemu   # Boots Linux 6.12 in QEMU (-cpu 486 -m 32) and tests all 5 Tie
 Use a reliable USB 2.0/3.0 flash drive (`>= 1 GB`, industrial/high-endurance recommended):
 ```bash
 # Replace /dev/sdX with your USB drive (verify with lsblk first!)
-sudo dd if=out/release/nas200-usb-disk-v0.1.0.img of=/dev/sdX bs=4M status=progress conv=fsync
+sudo dd if=out/release/nas200-usb-disk-v0.3.0.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
-*(Optional: pre-seed your SSH public key directly when generating the USB image via `python3 tools/mkusb.py disk --rootfs out/usb/images/rootfs.squashfs --version 0.1.0 --ssh-key ~/.ssh/id_ed25519.pub --output out/release/nas200-usb-disk.img`.)*
+*(Optional: pre-seed your SSH public key directly when generating the USB image via `python3 tools/mkusb.py disk --rootfs out/usb/images/rootfs.squashfs --version 0.3.0 --ssh-key ~/.ssh/id_ed25519.pub --output out/release/nas200-usb-disk.img`.)*
 
 ### 2. Flash Internal Rescue Firmware (Once per Device)
-* After validating RAM-boot on your bench unit ([docs/RECOVERY.md](docs/RECOVERY.md)), flash `nas200-factory-v0.1.0.bin` via stock firmware upgrade or RedBoot (never overwrite `mtd3` RedBoot).
+* After validating RAM-boot on your bench unit ([docs/RECOVERY.md](docs/RECOVERY.md)), flash `nas200-factory-v0.3.0.bin` via stock firmware upgrade or RedBoot (never overwrite `mtd3` RedBoot).
 * Plug the prepared USB drive into either rear USB port and power on.
 * The NAS200 obtains an IP via DHCP (falling back to `192.168.1.200/24` if DHCP is unavailable) and automatically uses its unique factory MAC address read from `mtd3`.
 
@@ -136,8 +144,8 @@ Once deployed, internal NOR flash does not need to be touched for routine OS or 
   ```bash
   # Stage directly on the 128 MiB USB /cfg partition (never 32 MB RAM /tmp)
   ssh root@<nas-ip> "mount -o remount,rw /cfg && mkdir -p /cfg/tmp"
-  scp out/release/nas200-usb-ota-v0.2.0.tar.gz root@<nas-ip>:/cfg/tmp/
-  ssh root@<nas-ip> "nas200-update usb /cfg/tmp/nas200-usb-ota-v0.2.0.tar.gz && rm -rf /cfg/tmp && reboot"
+  scp out/release/nas200-usb-ota-v0.3.0.tar.gz root@<nas-ip>:/cfg/tmp/
+  ssh root@<nas-ip> "nas200-update usb /cfg/tmp/nas200-usb-ota-v0.3.0.tar.gz && rm -rf /cfg/tmp && reboot"
   ```
 * `nas200-update` verifies SHA-256 **before** writing and reads back SHA-256 **after** writing to the inactive slot (`A` or `B`). On reboot, `S99bootconfirm` promotes the new slot once Dropbear and services are healthy; if the new slot fails to confirm within 2 attempts, `nas200-preinit` automatically rolls back to the previous working slot.
 
@@ -145,6 +153,9 @@ Once deployed, internal NOR flash does not need to be touched for routine OS or 
 
 ## Documentation
 
+* [CHANGELOG.md](CHANGELOG.md) — Version history and release notes.
+* [docs/WEBUI.md](docs/WEBUI.md) — Complete Web Management UI guide (system/telemetry, storage/RAID, network, SSH/SFTP, clock & alerts, atomic A/B OTA, download manager, MiniDLNA, USB/LCD, diagnostics).
+* [docs/CLI.md](docs/CLI.md) — Essential CLI command reference (`nas200-*` tools, init services, opt-in NFSv3/`rsyncd`, `/cfg` management, SMART/RAID, monitoring, and custom hooks).
 * [docs/HARDWARE.md](docs/HARDWARE.md) — Verified NAS200 hardware specs, 8 MB flash map, factory MAC offset (`mtd3` `0x1f9f0`), GPIO table, and SerComm `.bin` format.
 * [docs/STORAGE.md](docs/STORAGE.md) — Setting up 2x SATA HDDs (500 GB or **2 TB+ GPT**), RAID-1 mirroring, standalone disks, SMART monitoring, and spindown.
 * [docs/RECOVERY.md](docs/RECOVERY.md) — 3.3V USB-to-TTL serial wiring (**38400 8N1**), RedBoot RAM-booting, TFTP recovery, and USB Rescue fallback.

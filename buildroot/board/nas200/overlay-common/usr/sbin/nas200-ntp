@@ -1,0 +1,152 @@
+#!/bin/sh
+# nas200-ntp: Reliable boot step-sync, multi-server fallback, DHCP option 42 support & RTC writeback
+# Adapted for Tier 3 NAS200+ (/cfg/config/network.conf, /etc/nas200-build-epoch)
+
+[ -r /cfg/config/network.conf ] && . /cfg/config/network.conf
+
+STATUS_FILE="/run/nas200-ntp.status"
+LOCK_FILE="/run/nas200-ntp.lock"
+BUILD_EPOCH_FILE="/etc/nas200-build-epoch"
+
+apply_sanity_floor() {
+    [ -f "$BUILD_EPOCH_FILE" ] || return 0
+    FLOOR="$(tr -cd '0-9' < "$BUILD_EPOCH_FILE" 2>/dev/null || true)"
+    NOW="$(date -u +%s 2>/dev/null || echo 0)"
+    if [ -n "$FLOOR" ] && [ "$NOW" -lt "$FLOOR" ] 2>/dev/null; then
+        date -u -s "@$FLOOR" >/dev/null 2>&1 || true
+        logger -t nas200-ntp "RTC behind build time; set temporary floor $(date -u '+%Y-%m-%d %H:%M UTC')" 2>/dev/null || true
+    fi
+}
+
+collect_servers() {
+    RAW=""
+    [ -f /var/run/udhcpc-ntpsrv ] && RAW="$RAW $(cat /var/run/udhcpc-ntpsrv 2>/dev/null)"
+    RAW="$RAW ${NTP_SERVER:-pool.ntp.org time.cloudflare.com time.google.com}"
+    RAW="$RAW 0.pool.ntp.org 1.pool.ntp.org"
+
+    SEEN=""
+    COUNT=0
+    for s in $RAW; do
+        s="$(printf '%s' "$s" | tr -cd 'a-zA-Z0-9.-')"
+        case "$s" in ""|-*) continue ;; esac
+        case " $SEEN " in *" $s "*) continue ;; esac
+        SEEN="$SEEN $s"
+        printf '%s\n' "$s"
+        COUNT=$((COUNT + 1))
+        [ "$COUNT" -ge 5 ] && break
+    done
+}
+
+build_peer_args() {
+    ARGS=""
+    for s in $(collect_servers); do
+        ARGS="$ARGS -p $s"
+    done
+    printf '%s' "$ARGS"
+}
+
+wait_for_network() {
+    MAX_WAIT="${1:-8}"
+    i=0
+    while [ "$i" -lt "$MAX_WAIT" ]; do
+        if ip -4 addr show dev eth0 2>/dev/null | grep -q 'inet ' && \
+           grep -q '^nameserver ' /etc/resolv.conf 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+step_sync() {
+    PEER_ARGS="$(build_peer_args)"
+    [ -n "$PEER_ARGS" ] || return 1
+
+    killall ntpd 2>/dev/null || true
+    # shellcheck disable=SC2086
+    if timeout 12 ntpd -n -q -N $PEER_ARGS >/dev/null 2>&1; then
+        [ -c /dev/rtc0 ] && hwclock -w -u 2>/dev/null || true
+        printf 'SYNCED|Synced on %s via NTP\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > "$STATUS_FILE"
+        logger -t nas200-ntp "Initial NTP step-sync succeeded: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" 2>/dev/null || true
+        return 0
+    fi
+    printf 'WAITING|Initial NTP sync pending (servers unreachable at %s)\n' "$(date -u '+%H:%M UTC')" > "$STATUS_FILE"
+    logger -t nas200-ntp "Initial NTP sync timed out; background daemon will retry" 2>/dev/null || true
+    return 1
+}
+
+start_daemon() {
+    PEER_ARGS="$(build_peer_args)"
+    [ -n "$PEER_ARGS" ] || return 1
+    killall ntpd 2>/dev/null || true
+    # shellcheck disable=SC2086
+    ntpd -N -S /usr/sbin/nas200-ntp-hook $PEER_ARGS 2>/dev/null || true
+}
+
+case "${1:-}" in
+    boot)
+        apply_sanity_floor
+        if [ "${NTP_ENABLE:-1}" != "1" ]; then
+            echo "DISABLED|NTP sync disabled." > "$STATUS_FILE"
+            exit 0
+        fi
+        if wait_for_network 8; then
+            step_sync || true
+        else
+            printf 'WAITING|Waiting for network/DHCP lease at boot...\n' > "$STATUS_FILE"
+        fi
+        start_daemon
+        ;;
+    sync)
+        if [ "${NTP_ENABLE:-1}" != "1" ]; then
+            echo "NTP sync is disabled."
+            exit 1
+        fi
+        wait_for_network 5 || true
+        if step_sync; then
+            start_daemon
+            echo "Clock synchronized: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+        else
+            start_daemon
+            echo "NTP sync timed out; background ntpd running."
+            exit 1
+        fi
+        ;;
+    dhcp-up)
+        [ "${NTP_ENABLE:-1}" = "1" ] || exit 0
+        if ! grep -q '^SYNCED|' "$STATUS_FILE" 2>/dev/null; then
+            (
+                flock -n 9 || exit 0
+                step_sync || true
+                start_daemon
+            ) 9>"$LOCK_FILE"
+        fi
+        ;;
+    ensure)
+        [ "${NTP_ENABLE:-1}" = "1" ] || exit 0
+        YEAR="$(date -u +%Y 2>/dev/null || echo 1970)"
+        if ! pidof ntpd >/dev/null 2>&1 || ! grep -q '^SYNCED|' "$STATUS_FILE" 2>/dev/null || [ "$YEAR" -lt 2025 ] 2>/dev/null; then
+            (
+                flock -n 9 || exit 0
+                step_sync || true
+                start_daemon
+            ) 9>"$LOCK_FILE"
+        fi
+        ;;
+    stop)
+        killall ntpd 2>/dev/null || true
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" boot
+        ;;
+    status)
+        cat "$STATUS_FILE" 2>/dev/null || echo "WAITING|Not checked yet."
+        ;;
+    *)
+        echo "Usage: $0 <boot|sync|dhcp-up|ensure|stop|restart|status>" >&2
+        exit 1
+        ;;
+esac

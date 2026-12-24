@@ -1,0 +1,15 @@
+#!/bin/sh
+# udhcpc hook: capture DHCP option 42 NTP server(s) and trigger NTP sync once lease is bound
+
+case "$1" in
+bound|renew)
+	if [ -n "$ntpsrv" ]; then
+		printf '%s\n' "$ntpsrv" > /var/run/udhcpc-ntpsrv
+	else
+		rm -f /var/run/udhcpc-ntpsrv
+	fi
+	if [ -x /usr/sbin/nas200-ntp ]; then
+		(/usr/sbin/nas200-ntp dhcp-up >/dev/null 2>&1 &)
+	fi
+	;;
+esac

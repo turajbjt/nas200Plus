@@ -1,0 +1,15 @@
+#!/bin/sh
+# S25ntp: Boot-order NTP step-sync (with build-epoch floor & RTC writeback)
+
+case "${1:-}" in
+    start)
+        echo "Starting NTP time sync..."
+        (/usr/sbin/nas200-ntp boot >/dev/null 2>&1 &)
+        ;;
+    stop)
+        /usr/sbin/nas200-ntp stop 2>/dev/null || true
+        ;;
+    restart)
+        /usr/sbin/nas200-ntp restart >/dev/null 2>&1 &
+        ;;
+esac

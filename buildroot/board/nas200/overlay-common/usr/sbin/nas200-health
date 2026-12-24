@@ -1,0 +1,157 @@
+#!/bin/sh
+# nas200-health: Periodic RAID, SMART, temperature, and /srv/ volume health monitor
+# Writes /run/nas200-health.status ("OK|...", "WARN|...", "CRIT|...") and /run/nas200-health.log
+
+[ -r /cfg/config/network.conf ] && . /cfg/config/network.conf
+[ -r /cfg/config/hardware.conf ] && . /cfg/config/hardware.conf
+[ -r /cfg/config/health.conf ] && . /cfg/config/health.conf
+
+STATUS_FILE="/run/nas200-health.status"
+LOG_FILE="/run/nas200-health.log"
+ALERT_STAMP="/run/nas200-alert.sent"
+
+get_os_disk() {
+    for uev in /sys/class/block/*/uevent; do
+        [ -r "$uev" ] || continue
+        if grep -q '^PARTNAME=NAS200_CFG$' "$uev" 2>/dev/null; then
+            sed -n 's/^DEVNAME=//p' "$uev" | sed 's/[0-9]*$//'
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [ "${1:-}" = "test-email" ]; then
+    if [ -z "${ALERT_EMAIL:-}" ] || [ -z "${ALERT_SMTP:-}" ]; then
+        echo "Configure both LAN SMTP Relay and Alert Recipient Email first."
+        exit 1
+    fi
+    case "${ALERT_SMTP}:${ALERT_FROM:-nas200@local}:${ALERT_EMAIL}" in
+        -*|*:-*) echo "Invalid alert email/SMTP parameter (leading '-' not allowed)."; exit 1 ;;
+    esac
+    if {
+        printf 'From: %s\nTo: %s\nSubject: [TEST] NAS200+ (%s) Health Alert\n\n' \
+            "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" "${HOSTNAME:-nas200}"
+        printf 'This is a test health alert from your NAS200+ (%s) at %s.\n\n' "${HOSTNAME:-nas200}" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+        cat "$LOG_FILE" 2>/dev/null || echo "No health report logged yet."
+    } | sendmail -S "$ALERT_SMTP" -f "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" 2>&1; then
+        echo "Test alert email sent to $ALERT_EMAIL via $ALERT_SMTP."
+        exit 0
+    else
+        echo "Failed to send test email via $ALERT_SMTP."
+        exit 1
+    fi
+fi
+
+LEVEL="OK"
+ISSUES=""
+
+add_issue() {
+    SEV="$1"
+    MSG="$2"
+    if [ "$SEV" = "CRIT" ]; then
+        LEVEL="CRIT"
+    elif [ "$SEV" = "WARN" ] && [ "$LEVEL" = "OK" ]; then
+        LEVEL="WARN"
+    fi
+    if [ -z "$ISSUES" ]; then
+        ISSUES="[$SEV] $MSG"
+    else
+        ISSUES="${ISSUES}; [$SEV] $MSG"
+    fi
+}
+
+OS_DISK="$(get_os_disk 2>/dev/null || true)"
+
+{
+    echo "NAS200+ Health Check: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+
+    # 1. RAID array health
+    if grep -q '^md[0-9]' /proc/mdstat 2>/dev/null; then
+        if grep -qE '\[.*_.*\]|\(F\)' /proc/mdstat 2>/dev/null; then
+            add_issue CRIT "RAID array degraded or drive failed!"
+            echo "RAID: DEGRADED"
+        else
+            echo "RAID: healthy"
+        fi
+    else
+        echo "RAID: none configured"
+    fi
+
+    # 2. SATA drive SMART health & temperature (never wakes standby drives; skips USB OS stick)
+    for blk in /sys/block/sd*; do
+        [ -d "$blk" ] || continue
+        NAME="$(basename "$blk")"
+        [ "$NAME" = "$OS_DISK" ] && continue
+        DEV="/dev/$NAME"
+        [ -b "$DEV" ] || continue
+        RL="$(readlink -f "$blk" 2>/dev/null || true)"
+        case "$RL" in */usb*) continue ;; esac
+
+        if ! command -v smartctl >/dev/null 2>&1; then
+            echo "$DEV: smartctl not installed (Flash Rescue)"
+            continue
+        fi
+        OUT="$(smartctl -n standby -H -A "$DEV" 2>/dev/null || true)"
+        if echo "$OUT" | grep -qi 'STANDBY'; then
+            echo "$DEV: standby (skipped SMART poll)"
+            continue
+        fi
+        if echo "$OUT" | grep -qiE 'overall-health self-assessment test result:[[:space:]]*FAILED|SMART Health Status:[[:space:]]*BAD|FAILED!'; then
+            add_issue CRIT "SMART health FAILED on $DEV!"
+            echo "$DEV: SMART FAILED"
+        elif echo "$OUT" | grep -qiE 'overall-health self-assessment test result:[[:space:]]*PASSED|SMART Health Status:[[:space:]]*OK'; then
+            echo "$DEV: SMART PASSED"
+        else
+            echo "$DEV: SMART unavailable"
+        fi
+
+        TEMP="$(echo "$OUT" | awk '$1=="194" || $1=="190" || /Temperature_Celsius/ { for (i=10;i<=NF;i++) if ($i~/^[0-9]+$/) {print $i; exit} }')"
+        if [ -n "$TEMP" ]; then
+            echo "$DEV: temperature ${TEMP}C"
+            if [ "$TEMP" -ge 65 ] 2>/dev/null; then
+                add_issue CRIT "$DEV temperature critical (${TEMP}C)"
+            elif [ "$TEMP" -ge 55 ] 2>/dev/null; then
+                add_issue WARN "$DEV temperature high (${TEMP}C)"
+            fi
+        fi
+    done
+
+    # 3. Mounted NAS volume capacity (/srv/*)
+    THRESH="${DISK_FULL_PERCENT:-95}"
+    for line in $(df -P 2>/dev/null | awk '$6 ~ /^\/srv\// {gsub(/%/,"",$5); print $6 ":" $5}'); do
+        MP="${line%%:*}"
+        PCT="${line##*:}"
+        echo "Volume $MP: ${PCT}% used"
+        if [ "$PCT" -ge "$THRESH" ] 2>/dev/null; then
+            add_issue WARN "Volume $MP is ${PCT}% full (threshold ${THRESH}%)"
+        fi
+    done
+} > "$LOG_FILE"
+
+if [ "$LEVEL" = "OK" ]; then
+    echo "OK|All monitored drives, RAID arrays, and volumes are healthy ($(date -u '+%H:%M UTC'))." > "$STATUS_FILE"
+else
+    echo "${LEVEL}|${ISSUES}" > "$STATUS_FILE"
+    logger -t nas200-health "${LEVEL}: ${ISSUES}" 2>/dev/null || true
+    if [ "$LEVEL" = "CRIT" ]; then
+        nas200-hw beep 2 2>/dev/null || true
+    fi
+    if [ -n "${ALERT_EMAIL:-}" ] && [ -n "${ALERT_SMTP:-}" ]; then
+        case "${ALERT_SMTP}:${ALERT_FROM:-nas200@local}:${ALERT_EMAIL}" in
+            -*|*:-*) ;;
+            *)
+                NOW="$(date +%s)"
+                LAST="$(cat "$ALERT_STAMP" 2>/dev/null || echo 0)"
+                if [ $((NOW - LAST)) -ge 21600 ]; then
+                    {
+                        printf 'From: %s\nTo: %s\nSubject: [%s] NAS200+ (%s) Health Alert\n\n' \
+                            "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" "$LEVEL" "${HOSTNAME:-nas200}"
+                        cat "$LOG_FILE"
+                    } | sendmail -S "$ALERT_SMTP" -f "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" 2>/dev/null && \
+                        echo "$NOW" > "$ALERT_STAMP" || true
+                fi
+                ;;
+        esac
+    fi
+fi

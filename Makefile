@@ -1,4 +1,4 @@
-VERSION ?= 0.1.0
+VERSION ?= $(shell cat VERSION 2>/dev/null || echo 0.3.0)
 IMAGE   := nas200-builder
 UID     := $(shell id -u)
 GID     := $(shell id -g)
@@ -87,15 +87,18 @@ pack-usb:
 		--output $(REL_DIR)/nas200-usb-ota-v$(VERSION).tar.gz
 
 rebuild-kernel:
-	rm -f $(OUT_FLASH)/build/linux-*/.config $(OUT_FLASH)/build/linux-*/.stamp_*
-	rm -f $(OUT_USB)/build/linux-*/.config $(OUT_USB)/build/linux-*/.stamp_*
+	rm -rf $(OUT_FLASH)/build/linux-[0-9]* $(OUT_USB)/build/linux-[0-9]*
 	$(MAKE) all
 
 test-unit:
 	python3 -m unittest -v tools/test_mkfw.py
 
 test-qemu:
-	bash tools/qemu_test.sh "$(VERSION)"
+	@if command -v qemu-system-i386 >/dev/null 2>&1; then \
+		bash tools/qemu_test.sh "$(VERSION)"; \
+	else \
+		$(DOCKER_RUN) bash tools/qemu_test.sh "$(VERSION)"; \
+	fi
 
 clean:
 	rm -rf out/

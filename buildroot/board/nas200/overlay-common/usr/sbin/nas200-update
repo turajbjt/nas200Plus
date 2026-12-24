@@ -47,6 +47,13 @@ update_usb() {
     bundle="$1"
     [ -r "$bundle" ] || { echo "ERROR: bundle not readable: $bundle" >&2; exit 1; }
 
+    # Refuse USB A/B update when running on Flash Rescue tmpfs /cfg
+    cfg_fstype="$(awk '$2=="/cfg"{print $3; exit}' /proc/mounts 2>/dev/null || true)"
+    if [ -z "$cfg_fstype" ] || [ "$cfg_fstype" = "tmpfs" ]; then
+        echo "ERROR: USB A/B update requires booting from the USB OS (persistent /cfg, not Flash Rescue tmpfs)." >&2
+        exit 1
+    fi
+
     # Use disk-backed /cfg/.ota_work so 32 MB RAM tmpfs never OOMs
     remount_cfg rw
     WORKDIR="/cfg/.ota_work"
@@ -96,6 +103,13 @@ update_usb() {
         exit 1
     }
 
+    part_sectors="$(cat "/sys/class/block/$(basename "$target_dev")/size" 2>/dev/null || echo 0)"
+    part_bytes=$((part_sectors * 512))
+    if [ "$part_bytes" -gt 0 ] && [ "$actual_size" -gt "$part_bytes" ]; then
+        echo "ERROR: rootfs (${actual_size} bytes) exceeds ${target_label} size (${part_bytes} bytes)" >&2
+        exit 1
+    fi
+
     echo "Writing version ${ver} to inactive Slot ${target_slot} (${target_dev})..."
     dd if="$WORKDIR/rootfs.squashfs" of="$target_dev" bs=65536 conv=fsync 2>/dev/null
     sync
@@ -142,11 +156,16 @@ update_flash() {
 
     k_sha="$(json_get "$WORKDIR/manifest.json" "kernel_sha256")"
     r_sha="$(json_get "$WORKDIR/manifest.json" "rootfs_sha256")"
+    expected_k_sz="$(json_get_num "$WORKDIR/manifest.json" "kernel_size")"
+    expected_r_sz="$(json_get_num "$WORKDIR/manifest.json" "rootfs_size")"
     k_sz="$(wc -c < "$WORKDIR/bzImage" | tr -d ' ')"
     r_sz="$(wc -c < "$WORKDIR/rootfs.squashfs" | tr -d ' ')"
 
-    [ "$k_sz" -le 1835008 ] || { echo "ERROR: kernel exceeds mtd0 (1792 KiB)" >&2; exit 1; }
-    [ "$r_sz" -le 6291386 ] || { echo "ERROR: rootfs exceeds mtd1 (6143 KiB)" >&2; exit 1; }
+    [ "$k_sz" = "$expected_k_sz" ] || { echo "ERROR: kernel size mismatch ($k_sz != $expected_k_sz)" >&2; exit 1; }
+    [ "$r_sz" = "$expected_r_sz" ] || { echo "ERROR: rootfs size mismatch ($r_sz != $expected_r_sz)" >&2; exit 1; }
+    [ "$k_sz" -gt 0 ] && [ "$k_sz" -le 1835008 ] || { echo "ERROR: kernel exceeds mtd0 (1792 KiB)" >&2; exit 1; }
+    # Preserve the final 128 KiB erase block of mtd1 holding the SerComm PID at 0x7bffba
+    [ "$r_sz" -gt 0 ] && [ "$r_sz" -le 6160384 ] || { echo "ERROR: rootfs exceeds safe mtd1 limit (6016 KiB, preserving SerComm PID block)" >&2; exit 1; }
 
     [ "$(sha256sum "$WORKDIR/bzImage" | awk '{print $1}')" = "$k_sha" ] || { echo "ERROR: kernel SHA-256 mismatch" >&2; exit 1; }
     [ "$(sha256sum "$WORKDIR/rootfs.squashfs" | awk '{print $1}')" = "$r_sha" ] || { echo "ERROR: rootfs SHA-256 mismatch" >&2; exit 1; }

@@ -1,0 +1,78 @@
+#!/bin/sh
+# S53minidlna: Opt-in lightweight DLNA/UPnP-AV media server (MiniDLNA / ReadyMedia)
+# Zero transcoding; stores SQLite cache on SATA storage (/srv/data/.minidlna), never 32 MiB RAM.
+
+MINIDLNA_ENABLE="0"
+MINIDLNA_NAME="NAS200+ Media"
+MINIDLNA_DIR="/srv/data/media"
+MINIDLNA_PORT="8200"
+[ -r /cfg/config/minidlna.conf ] && . /cfg/config/minidlna.conf
+
+PIDFILE="/run/minidlna.pid"
+GENCONF="/run/minidlna.conf"
+
+write_conf() {
+    # Ensure media dir is strictly under /srv/
+    case "$MINIDLNA_DIR" in
+        /srv/*) ;;
+        *) MINIDLNA_DIR="/srv/data/media" ;;
+    esac
+    db_root="/srv/data/.minidlna"
+    if ! grep -q ' /srv/data ' /proc/mounts 2>/dev/null; then
+        first_mp="$(awk '$2 ~ /^\/srv\// {print $2; exit}' /proc/mounts 2>/dev/null || true)"
+        [ -n "$first_mp" ] && db_root="${first_mp}/.minidlna" || db_root="/tmp/minidlna"
+    fi
+    mkdir -p "$MINIDLNA_DIR" "$db_root" 2>/dev/null || true
+
+    cat > "$GENCONF" <<EOF
+network_interface=eth0
+port=${MINIDLNA_PORT}
+friendly_name=${MINIDLNA_NAME}
+media_dir=${MINIDLNA_DIR}
+db_dir=${db_root}
+log_dir=/var/log
+inotify=no
+strict_dlna=no
+enable_tivo=no
+notify_interval=900
+EOF
+}
+
+case "${1:-}" in
+    start)
+        [ "${MINIDLNA_ENABLE}" = "1" ] || exit 0
+        command -v minidlnad >/dev/null 2>&1 || exit 0
+        write_conf
+        echo "Starting MiniDLNA (${MINIDLNA_NAME} -> ${MINIDLNA_DIR})..."
+        minidlnad -f "$GENCONF" -P "$PIDFILE"
+        ;;
+    stop)
+        if [ -r "$PIDFILE" ]; then
+            kill "$(cat "$PIDFILE")" 2>/dev/null || true
+            rm -f "$PIDFILE"
+        else
+            killall minidlnad 2>/dev/null || true
+        fi
+        ;;
+    rescan)
+        command -v minidlnad >/dev/null 2>&1 || { echo "minidlnad not installed" >&2; exit 1; }
+        "$0" stop
+        sleep 1
+        [ "${MINIDLNA_ENABLE}" = "1" ] || { echo "MiniDLNA is disabled; enable it first." >&2; exit 1; }
+        write_conf
+        minidlnad -R -f "$GENCONF" -P "$PIDFILE"
+        echo "MiniDLNA library rescan started."
+        ;;
+    status)
+        if [ -r "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "running"
+        else
+            echo "stopped"
+        fi
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+esac

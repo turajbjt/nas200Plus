@@ -47,7 +47,11 @@ cmd_mount() {
     for md in /dev/md[0-9]*; do
         [ -b "$md" ] || continue
         case "$md" in *p[0-9]*) continue ;; esac
-        if [ "$mounted" -eq 0 ]; then
+        if grep -q "^${md} " /proc/mounts; then
+            mounted=$((mounted + 1))
+            continue
+        fi
+        if [ "$mounted" -eq 0 ] && ! grep -q " /srv/data " /proc/mounts; then
             mp="/srv/data"
         else
             mp="/srv/$(basename "$md")"
@@ -70,18 +74,24 @@ cmd_mount() {
             if grep -qw "$(basename "$part")" /proc/mdstat 2>/dev/null; then
                 continue
             fi
-            if [ "$mounted" -eq 0 ] && [ "$idx" -eq 1 ]; then
+            if grep -q "^${part} " /proc/mounts; then
+                mounted=$((mounted + 1))
+                idx=$((idx + 1))
+                continue
+            fi
+            if [ "$mounted" -eq 0 ] && [ "$idx" -eq 1 ] && ! grep -q " /srv/data " /proc/mounts; then
                 mp="/srv/data"
             else
+                while grep -q " /srv/disk${idx} " /proc/mounts; do
+                    idx=$((idx + 1))
+                done
                 mp="/srv/disk${idx}"
             fi
             mkdir -p "$mp"
-            if ! grep -q " ${mp} " /proc/mounts; then
-                if mount -o noatime "$part" "$mp" 2>/dev/null; then
-                    echo "nas200-storage: mounted $part at $mp"
-                    mounted=$((mounted + 1))
-                    idx=$((idx + 1))
-                fi
+            if mount -o noatime "$part" "$mp" 2>/dev/null; then
+                echo "nas200-storage: mounted $part at $mp"
+                mounted=$((mounted + 1))
+                idx=$((idx + 1))
             fi
         done
     done
@@ -144,10 +154,53 @@ cmd_status_json() {
     printf '"}'
 }
 
+cmd_spindown() {
+    target="${1:-all}"
+    command -v hdparm >/dev/null 2>&1 || { echo "hdparm not installed" >&2; return 1; }
+    if [ "$target" = "all" ]; then
+        count=0
+        for disk in $(list_data_disks); do
+            hdparm -y "/dev/${disk}" >/dev/null 2>&1 && echo "Spun down /dev/${disk}" && count=$((count + 1))
+        done
+        [ "$count" -gt 0 ] || echo "No SATA data disks spun down"
+    else
+        case "$target" in
+            /dev/sd[a-z])
+                name="${target#/dev/}"
+                os_disk="$(get_os_disk 2>/dev/null || true)"
+                [ "$name" = "$os_disk" ] && { echo "Refusing to spin down USB OS drive $target" >&2; return 1; }
+                [ -b "$target" ] || { echo "Device not found: $target" >&2; return 1; }
+                hdparm -y "$target" >/dev/null 2>&1 && echo "Spun down $target"
+                ;;
+            *)
+                echo "Invalid device path: $target" >&2
+                return 1
+                ;;
+        esac
+    fi
+}
+
+cmd_scrub() {
+    action="/sys/block/md0/md/sync_action"
+    [ -w "$action" ] || { echo "No active /dev/md0 array found to scrub" >&2; return 1; }
+    echo check > "$action" && echo "Started RAID scrub (check) on /dev/md0"
+}
+
+cmd_md_detail() {
+    if [ -b /dev/md0 ] && command -v mdadm >/dev/null 2>&1; then
+        mdadm --detail /dev/md0 2>&1 || true
+    else
+        echo "No active /dev/md0 array"
+    fi
+}
+
 case "${1:-status}" in
-    mount)  cmd_mount ;;
-    umount) cmd_umount ;;
-    json)   cmd_status_json ;;
+    mount)     cmd_mount ;;
+    umount)    cmd_umount ;;
+    json)      cmd_status_json ;;
+    spindown)  shift; cmd_spindown "${1:-all}" ;;
+    scrub)     cmd_scrub ;;
+    md-detail) cmd_md_detail ;;
     status)
         echo "=== Data Disks ==="
         for disk in $(list_data_disks); do
@@ -160,7 +213,7 @@ case "${1:-status}" in
         cat /proc/mdstat 2>/dev/null || echo "(md not loaded)"
         ;;
     *)
-        echo "Usage: $0 {mount|umount|status|json}" >&2
+        echo "Usage: $0 {mount|umount|status|json|spindown [dev|all]|scrub|md-detail}" >&2
         exit 1
         ;;
 esac

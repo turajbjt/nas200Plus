@@ -24,12 +24,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gdisk \
     git \
     gzip \
+    libelf-dev \
     libncurses-dev \
     libssl-dev \
     make \
+    openssh-client \
     patch \
     perl \
     python3 \
+    qemu-system-x86 \
     rsync \
     sed \
     squashfs-tools \
@@ -55,4 +58,5 @@ RUN groupadd -g ${GID} builder || true \
 
 USER ${UID}:${GID}
 WORKDIR /work
-ENV BR2_DL_DIR=/work/dl
+ENV BR2_DL_DIR=/work/dl \
+    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

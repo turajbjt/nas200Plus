@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Generate Tier 3 NAS200 USB OS disk image (GPT A/B + Config + Swap) and OTA bundle.
 
-USB GPT Partition Layout (default 1024 MiB total, fits on any >=2 GB USB stick):
-  Part 1: NAS200_CFG    ( 64 MiB, ext4)  - Persistent config (/etc/nas200, SSH keys, bootstate)
+USB GPT Partition Layout (899 MiB total, fits on any >=1 GB USB stick):
+  Part 1: NAS200_CFG    (128 MiB, ext4)  - Persistent config (/etc/nas200, SSH keys, bootstate)
   Part 2: NAS200_SWAP   (256 MiB, swap)  - Swap space (prevents OOM in 32 MB RAM during fsck/mdadm)
-  Part 3: NAS200_ROOTA  (256 MiB, ext4/squashfs raw slot) - OS Slot A (active initially)
-  Part 4: NAS200_ROOTB  (256 MiB, ext4/squashfs raw slot) - OS Slot B (standby for atomic updates)
+  Part 3: NAS200_ROOTA  (256 MiB, raw SquashFS slot) - OS Slot A (active initially)
+  Part 4: NAS200_ROOTB  (256 MiB, raw SquashFS slot) - OS Slot B (seeded for atomic updates/fallback)
 
 Runs entirely unprivileged using sfdisk, mke2fs (-d), and mkswap!
 """
@@ -97,7 +97,7 @@ def build_usb_image(
             f"PENDING_SLOT=\n"
             f"BOOT_TRIES=0\n"
             f"SLOT_A_VERSION={version}\n"
-            f"SLOT_B_VERSION=empty\n",
+            f"SLOT_B_VERSION={version}\n",
             encoding="utf-8",
         )
         (cfg_dir / "config" / "network.conf").write_text(
@@ -108,10 +108,6 @@ def build_usb_image(
             "GATEWAY=192.168.1.1\n"
             "DNS=192.168.1.1\n"
             "NTP_SERVER=pool.ntp.org\n",
-            encoding="utf-8",
-        )
-        (cfg_dir / "config" / "webui.conf").write_text(
-            "# Basic auth credentials generated on first boot if absent\n",
             encoding="utf-8",
         )
         if seed_auth_key and seed_auth_key.exists():

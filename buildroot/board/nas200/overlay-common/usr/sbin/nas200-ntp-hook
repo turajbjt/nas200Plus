@@ -1,0 +1,24 @@
+#!/bin/sh
+# nas200-ntp-hook: Invoked by BusyBox ntpd (-S) on step/stratum/periodic/unsync events
+# Updates Seiko S-35390A hardware RTC (/dev/rtc0) and records live sync status for Web UI
+
+STATUS_FILE="/var/run/nas200-ntp.status"
+EVENT="$1"
+
+case "$EVENT" in
+step|stratum)
+	[ -c /dev/rtc0 ] && hwclock -w -u 2>/dev/null || true
+	printf 'SYNCED|Synced via NTP (stratum %s, offset %ss) at %s\n' \
+		"${stratum:-?}" "${offset:-0}" "$(date -u '+%Y-%m-%d %H:%M UTC')" > "$STATUS_FILE"
+	logger -t nas200-ntp "Clock synced ($EVENT, stratum=${stratum:-?}, offset=${offset:-0}s)" 2>/dev/null || true
+	;;
+periodic)
+	[ -c /dev/rtc0 ] && hwclock -w -u 2>/dev/null || true
+	printf 'SYNCED|Locked via NTP (stratum %s, offset %ss) at %s\n' \
+		"${stratum:-?}" "${offset:-0}" "$(date -u '+%Y-%m-%d %H:%M UTC')" > "$STATUS_FILE"
+	;;
+unsync)
+	printf 'WAITING|NTP peer unreachable (last check %s); retrying...\n' \
+		"$(date -u '+%Y-%m-%d %H:%M UTC')" > "$STATUS_FILE"
+	;;
+esac

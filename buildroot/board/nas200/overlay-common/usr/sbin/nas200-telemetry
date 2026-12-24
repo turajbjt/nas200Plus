@@ -1,0 +1,82 @@
+#!/bin/sh
+# nas200-telemetry: Lightweight 120-sample ring-buffer collector (CPU, RAM, Swap, eth0 RX/TX KB/s)
+# Zero persistent daemon RAM; stores ~6 KiB CSV in /run/nas200-telemetry.csv for Web UI inline SVG charts.
+
+set -u
+
+CSV="/run/nas200-telemetry.csv"
+PREV="/run/nas200-telemetry.prev"
+MAX_SAMPLES=120
+
+cmd_sample() {
+    now="$(date +%s 2>/dev/null || echo 0)"
+
+    # CPU counters from /proc/stat
+    read -r _ u n s i io irq sirq st _ < /proc/stat
+    idle=$((i + io))
+    total=$((u + n + s + i + io + irq + sirq + st))
+
+    # Network counters from eth0
+    rx="$(cat /sys/class/net/eth0/statistics/rx_bytes 2>/dev/null || echo 0)"
+    tx="$(cat /sys/class/net/eth0/statistics/tx_bytes 2>/dev/null || echo 0)"
+
+    cpu_pct=0
+    rx_kbps=0
+    tx_kbps=0
+    if [ -r "$PREV" ]; then
+        read -r p_now p_idle p_total p_rx p_tx < "$PREV" 2>/dev/null || true
+        dt=$((now - ${p_now:-0}))
+        dtot=$((total - ${p_total:-0}))
+        didle=$((idle - ${p_idle:-0}))
+        if [ "$dtot" -gt 0 ]; then
+            cpu_pct=$(( (100 * (dtot - didle)) / dtot ))
+            [ "$cpu_pct" -lt 0 ] && cpu_pct=0
+            [ "$cpu_pct" -gt 100 ] && cpu_pct=100
+        fi
+        if [ "$dt" -gt 0 ]; then
+            drx=$((rx - ${p_rx:-0}))
+            dtx=$((tx - ${p_tx:-0}))
+            [ "$drx" -lt 0 ] && drx=0
+            [ "$dtx" -lt 0 ] && dtx=0
+            rx_kbps=$(( drx / (dt * 1024) ))
+            tx_kbps=$(( dtx / (dt * 1024) ))
+        fi
+    fi
+    printf '%s %s %s %s %s\n' "$now" "$idle" "$total" "$rx" "$tx" > "$PREV"
+
+    # RAM & Swap utilization %
+    mem_pct="$(awk '/MemTotal:/{t=$2} /MemAvailable:/{a=$2} END{if(t>0) printf "%d", ((t-a)*100)/t; else print 0}' /proc/meminfo)"
+    swap_pct="$(awk '/SwapTotal:/{t=$2} /SwapFree:/{f=$2} END{if(t>0) printf "%d", ((t-f)*100)/t; else print 0}' /proc/meminfo)"
+    load1="$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo 0.00)"
+
+    printf '%s,%s,%s,%s,%s,%s,%s\n' "$now" "$cpu_pct" "$mem_pct" "$swap_pct" "$rx_kbps" "$tx_kbps" "$load1" >> "$CSV"
+
+    # Keep ring buffer capped to MAX_SAMPLES
+    lines="$(wc -l < "$CSV" 2>/dev/null | tr -d ' ' || echo 0)"
+    if [ "$lines" -gt "$MAX_SAMPLES" ]; then
+        tail -n "$MAX_SAMPLES" "$CSV" > "${CSV}.tmp" && mv "${CSV}.tmp" "$CSV"
+    fi
+}
+
+cmd_json() {
+    [ -r "$CSV" ] || cmd_sample
+    printf '['
+    first=1
+    while IFS=, read -r t cpu mem swap rx tx load; do
+        [ -n "$t" ] || continue
+        [ "$first" -eq 1 ] || printf ','
+        first=0
+        printf '{"t":%s,"cpu":%s,"mem":%s,"swap":%s,"rx":%s,"tx":%s,"load":"%s"}' \
+            "$t" "$cpu" "$mem" "$swap" "$rx" "$tx" "$load"
+    done < "$CSV"
+    printf ']'
+}
+
+case "${1:-sample}" in
+    sample) cmd_sample ;;
+    json)   cmd_json ;;
+    *)
+        echo "Usage: $0 {sample|json}" >&2
+        exit 1
+        ;;
+esac

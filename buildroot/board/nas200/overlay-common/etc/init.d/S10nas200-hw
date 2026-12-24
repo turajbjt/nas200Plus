@@ -14,9 +14,22 @@ case "$1" in
         if grep -q ' /oldroot ' /proc/mounts; then
             umount -l /oldroot 2>/dev/null || true
         fi
-        for mod in rdc321x-southbridge gpio-rdc321x rdc321x_wdt softdog r6040 e1000 sata_sil ata_piix ahci md_mod raid1 raid0 ext4 xfs; do
+        for mod in rdc321x-southbridge gpio-rdc321x leds-gpio ledtrig-timer ledtrig-heartbeat evdev i2c-gpio rtc-s35390a rdc321x_wdt softdog zram realtek r6040 e1000 sata_sil ata_piix ahci md_mod raid1 raid0 ext4 xfs vfat exfat; do
             modprobe "$mod" 2>/dev/null || true
         done
+
+        # Apply 32 MiB RAM, 100 Mbps LAN, and kernel security sysctl tuning
+        [ -r /etc/sysctl.conf ] && sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
+
+        # Enable 16 MiB ZRAM swap at high priority (helps both Flash Rescue and USB OS on 32 MiB RAM)
+        if [ -b /dev/zram0 ] && [ -w /sys/block/zram0/disksize ] && ! grep -q '/dev/zram0' /proc/swaps 2>/dev/null; then
+            echo lzo-rle > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+            echo 16777216 > /sys/block/zram0/disksize 2>/dev/null || true
+            mkswap /dev/zram0 >/dev/null 2>&1 && swapon -p 100 /dev/zram0 2>/dev/null || true
+        fi
+
+        # Sync system clock from Seiko S-35390A (or CMOS) hardware RTC if present
+        [ -c /dev/rtc0 ] && hwclock -s -u 2>/dev/null || true
 
         # Start hardware watchdog (10s ping, 60s timeout) so hangs auto-reboot into rollback
         if [ -c /dev/watchdog ]; then

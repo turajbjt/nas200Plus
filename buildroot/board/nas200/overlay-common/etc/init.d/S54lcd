@@ -1,0 +1,84 @@
+#!/bin/sh
+# S54lcd: Opt-in USB-to-Serial LCD / LCDproc (HD44780 / CFontz / MtxOrb) service
+
+LCD_MODE="off"
+LCD_DEV="/dev/ttyUSB0"
+LCD_BAUD="9600"
+LCD_DRIVER="hd44780"
+LCD_SIZE="16x2"
+[ -r /cfg/config/lcd.conf ] && . /cfg/config/lcd.conf
+
+PID_LCDD="/run/lcdd.pid"
+PID_PUSH="/run/nas200-lcdd.pid"
+CONF="/run/LCDd.conf"
+
+write_lcdd_conf() {
+    cat > "$CONF" <<EOF
+[server]
+DriverPath=/usr/lib/lcdproc/
+Driver=${LCD_DRIVER}
+Bind=127.0.0.1
+Port=13666
+ReportToSyslog=no
+Foreground=no
+ServerScreen=no
+
+[hd44780]
+ConnectionType=serial
+Device=${LCD_DEV}
+Speed=${LCD_BAUD}
+Size=${LCD_SIZE}
+
+[CFontz]
+Device=${LCD_DEV}
+Speed=${LCD_BAUD}
+Size=${LCD_SIZE}
+
+[CFontzPacket]
+Device=${LCD_DEV}
+Speed=${LCD_BAUD}
+Size=${LCD_SIZE}
+
+[MtxOrb]
+Device=${LCD_DEV}
+Speed=${LCD_BAUD}
+Size=${LCD_SIZE}
+EOF
+}
+
+case "${1:-}" in
+    start)
+        [ "$LCD_MODE" != "off" ] || exit 0
+        # Load common USB-serial modules on demand when LCD is enabled
+        for mod in usbserial ftdi_sio cp210x ch341 pl2303 cdc-acm; do
+            modprobe "$mod" 2>/dev/null || true
+        done
+        [ -c "$LCD_DEV" ] || { echo "S54lcd: device ${LCD_DEV} not present; waiting for USB hotplug."; exit 0; }
+
+        if [ "$LCD_MODE" = "lcdproc" ] && command -v LCDd >/dev/null 2>&1; then
+            write_lcdd_conf
+            LCDd -c "$CONF" 2>/dev/null || true
+        fi
+        start-stop-daemon -S -b -m -p "$PID_PUSH" -x /usr/sbin/nas200-lcdd 2>/dev/null || /usr/sbin/nas200-lcdd &
+        ;;
+    stop)
+        if [ -r "$PID_PUSH" ]; then
+            kill "$(cat "$PID_PUSH")" 2>/dev/null || true
+            rm -f "$PID_PUSH"
+        fi
+        killall nas200-lcdd LCDd 2>/dev/null || true
+        rm -f "$PID_LCDD"
+        ;;
+    status)
+        if [ -r "$PID_PUSH" ] && kill -0 "$(cat "$PID_PUSH")" 2>/dev/null; then
+            echo "running"
+        else
+            echo "stopped"
+        fi
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+esac

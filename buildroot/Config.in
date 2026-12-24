@@ -1,1 +1,2 @@
 # Custom Kconfig entries for NAS200_PLUS
+source "$BR2_EXTERNAL_NAS200_PLUS_PATH/package/nas200-tools/Config.in"

@@ -34,11 +34,6 @@ start_net() {
             udhcpc -i eth0 -x "hostname:${HOSTNAME}" -b -p /run/udhcpc.pid >/dev/null 2>&1 || true
         fi
     fi
-
-    # Link /etc/resolv.conf -> /tmp/resolv.conf if writable or ensure DNS works
-    if [ -n "$NTP_SERVER" ]; then
-        ntpd -p "$NTP_SERVER" >/dev/null 2>&1 || true
-    fi
 }
 
 case "$1" in

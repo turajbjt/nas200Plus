@@ -1,0 +1,64 @@
+#!/bin/sh
+# S55nas200-daemons: Button daemon, smart fan, lightweight mDNS (<hostname>.local), cron & health monitor
+
+MDNS_ENABLE="1"
+HEALTH_CHECK_ENABLE="1"
+NTP_ENABLE="1"
+[ -r /cfg/config/network.conf ] && . /cfg/config/network.conf
+[ -r /cfg/config/hardware.conf ] && . /cfg/config/hardware.conf
+[ -r /cfg/config/health.conf ] && . /cfg/config/health.conf
+
+rebuild_crontab() {
+    mkdir -p /var/spool/cron/crontabs
+    : > /var/spool/cron/crontabs/root
+    echo "* * * * * /usr/sbin/nas200-telemetry sample" >> /var/spool/cron/crontabs/root
+    if [ "${HEALTH_CHECK_ENABLE}" = "1" ]; then
+        echo "*/15 * * * * /usr/sbin/nas200-health" >> /var/spool/cron/crontabs/root
+    fi
+    if [ "${NTP_ENABLE}" = "1" ]; then
+        echo "*/15 * * * * /usr/sbin/nas200-ntp ensure" >> /var/spool/cron/crontabs/root
+    fi
+    if [ -r /cfg/config/crontab ]; then
+        grep -vE '/usr/sbin/nas200-(health|ntp|telemetry)' /cfg/config/crontab >> /var/spool/cron/crontabs/root 2>/dev/null || true
+    fi
+}
+
+case "${1:-}" in
+    start)
+        echo "Starting NAS200+ daemons (buttons, fan, mDNS, cron, health)..."
+        if [ -x /usr/sbin/nas200-buttond ]; then
+            start-stop-daemon -S -b -m -p /run/nas200-buttond.pid -x /usr/sbin/nas200-buttond 2>/dev/null || /usr/sbin/nas200-buttond &
+        fi
+        if [ -x /usr/sbin/nas200-fand ]; then
+            start-stop-daemon -S -b -m -p /run/nas200-fand.pid -x /usr/sbin/nas200-fand 2>/dev/null || /usr/sbin/nas200-fand &
+        fi
+        if [ "${MDNS_ENABLE}" = "1" ] && [ -x /usr/sbin/nas200-mdnsd ]; then
+            start-stop-daemon -S -b -m -p /run/nas200-mdnsd.pid -x /usr/sbin/nas200-mdnsd -- eth0 2>/dev/null || /usr/sbin/nas200-mdnsd eth0 &
+        fi
+
+        rebuild_crontab
+        crond -c /var/spool/cron/crontabs 2>/dev/null || true
+
+        # Start mdev daemon for USB-serial hotplug expansion hooks
+        if ! pidof mdev >/dev/null 2>&1; then
+            mdev -d 2>/dev/null || true
+        fi
+
+        if [ -x /usr/sbin/nas200-telemetry ]; then
+            /usr/sbin/nas200-telemetry sample >/dev/null 2>&1 || true
+        fi
+
+        if [ "${HEALTH_CHECK_ENABLE}" = "1" ] && [ -x /usr/sbin/nas200-health ]; then
+            (/usr/sbin/nas200-health >/dev/null 2>&1 &)
+        fi
+        ;;
+    stop)
+        killall crond nas200-fand nas200-buttond nas200-mdnsd 2>/dev/null || true
+        rm -f /run/nas200-buttond.pid /run/nas200-fand.pid /run/nas200-mdnsd.pid
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+esac

@@ -1,0 +1,98 @@
+#!/bin/sh
+# NAS200+ read-only-rootfs-safe root password updater.
+# Updates /run/shadow (bind-mounted over RO /etc/shadow) in-place so the
+# bind-mount inode stays intact and BusyBox chpasswd never hits EROFS in /etc.
+
+set -eu
+umask 077
+
+SHADOW_FILE="${NAS200_SHADOW_FILE:-/run/shadow}"
+if [ ! -f "$SHADOW_FILE" ] && [ -f /etc/shadow ]; then
+    SHADOW_FILE="/etc/shadow"
+fi
+
+apply_hash() {
+    hash="$1"
+    nl='
+'
+    cr="$(printf '\r')"
+    case "$hash" in
+        ""|*:*|*"$nl"*|*"$cr"*)
+            echo "nas200-passwd: invalid password hash" >&2
+            return 1
+            ;;
+    esac
+    [ -f "$SHADOW_FILE" ] || {
+        echo "nas200-passwd: shadow file not found: $SHADOW_FILE" >&2
+        return 1
+    }
+
+    tmp="${SHADOW_FILE}.tmp.$$"
+    trap 'rm -f "$tmp"' EXIT INT TERM
+    HASH="$hash" awk -F: -v OFS=: '
+        $1 == "root" { $2 = ENVIRON["HASH"]; found = 1 }
+        { print }
+        END { if (!found) print "root:" ENVIRON["HASH"] ":0:0:99999:7:::" }
+    ' "$SHADOW_FILE" > "$tmp"
+
+    # Overwrite in-place to preserve /run/shadow -> /etc/shadow bind mount inode
+    cat "$tmp" > "$SHADOW_FILE"
+    chmod 600 "$SHADOW_FILE" 2>/dev/null || true
+    rm -f "$tmp"
+    trap - EXIT INT TERM
+}
+
+hash_password() {
+    pass="$1"
+    [ -n "$pass" ] || { echo "nas200-passwd: empty password" >&2; return 1; }
+
+    h=""
+    if command -v mkpasswd >/dev/null 2>&1; then
+        h="$(printf '%s\n' "$pass" | mkpasswd -m sha512 2>/dev/null || true)"
+        case "$h" in
+            \$*) ;;
+            *) h="$(printf '%s\n' "$pass" | mkpasswd -m md5 2>/dev/null || true)" ;;
+        esac
+    fi
+    case "$h" in
+        \$*) ;;
+        *)
+            if command -v cryptpw >/dev/null 2>&1; then
+                h="$(printf '%s\n' "$pass" | cryptpw -m sha512 2>/dev/null || true)"
+            fi
+            ;;
+    esac
+    case "$h" in
+        \$*) ;;
+        *)
+            if command -v httpd >/dev/null 2>&1; then
+                h="$(httpd -m "$pass" 2>/dev/null || true)"
+            fi
+            ;;
+    esac
+
+    case "$h" in
+        \$*) printf '%s\n' "$h" ;;
+        *)
+            echo "nas200-passwd: failed to hash password" >&2
+            return 1
+            ;;
+    esac
+}
+
+case "${1:-}" in
+    set-hash)
+        [ $# -eq 2 ] || { echo "Usage: $0 set-hash <hash>" >&2; exit 1; }
+        apply_hash "$2"
+        ;;
+    set)
+        IFS= read -r pass || true
+        hash="$(hash_password "$pass")"
+        apply_hash "$hash"
+        printf '%s\n' "$hash"
+        ;;
+    *)
+        echo "Usage: $0 {set|set-hash <hash>}" >&2
+        exit 1
+        ;;
+esac

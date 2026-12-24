@@ -1,0 +1,31 @@
+#!/bin/sh
+# S52rsyncd: Optional rsync daemon (enabled via /cfg/config/services.conf)
+
+RSYNCD_ENABLE="0"
+RSYNCD_PORT="873"
+[ -r /cfg/config/services.conf ] && . /cfg/config/services.conf
+PIDFILE="/run/rsyncd.pid"
+
+case "${1:-}" in
+    start)
+        [ "${RSYNCD_ENABLE}" = "1" ] || exit 0
+        command -v rsync >/dev/null 2>&1 || exit 0
+        [ -r /cfg/config/rsyncd.conf ] || exit 0
+        echo "Starting rsync daemon on port ${RSYNCD_PORT}..."
+        rm -f "$PIDFILE"
+        rsync --daemon --config=/cfg/config/rsyncd.conf --port="${RSYNCD_PORT}"
+        ;;
+    stop)
+        if [ -r "$PIDFILE" ]; then
+            kill "$(cat "$PIDFILE")" 2>/dev/null || true
+            rm -f "$PIDFILE"
+        else
+            killall rsync 2>/dev/null || true
+        fi
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+esac

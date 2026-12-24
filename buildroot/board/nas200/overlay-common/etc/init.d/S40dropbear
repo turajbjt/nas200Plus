@@ -31,14 +31,15 @@ start_ssh() {
     fi
 
     # Ensure root has a usable initial password ("nas200") on first boot unless customized in /cfg/config/root.passhash
-    if [ -r /cfg/config/root.passhash ]; then
-        hash="$(cat /cfg/config/root.passhash)"
-        echo "root:${hash}" | chpasswd -e 2>/dev/null || true
+    if [ -r /cfg/config/root.passhash ] && [ -s /cfg/config/root.passhash ]; then
+        hash="$(head -n 1 /cfg/config/root.passhash | tr -d '\r\n')"
+        nas200-passwd set-hash "$hash" 2>/dev/null || true
     else
-        echo "root:nas200" | chpasswd 2>/dev/null || true
+        printf 'nas200\n' | nas200-passwd set >/dev/null 2>&1 || true
     fi
 
-    OPTS="-R -p 22 -P ${PIDFILE}"
+    # Disable TCP forwarding (-j -k) and enforce 30-minute idle timeout (-I 1800)
+    OPTS="-R -j -k -I 1800 -p 22 -P ${PIDFILE}"
     # If user explicitly disabled password auth (and has authorized_keys), enforce key-only login
     if [ -r /cfg/config/ssh.conf ]; then
         . /cfg/config/ssh.conf

@@ -1,0 +1,8 @@
+config BR2_PACKAGE_NAS200_TOOLS
+	bool "nas200-tools"
+	help
+	  Hardware control utilities and lightweight C daemons for the Linksys NAS200:
+	  - nas200-ctl: LED, cooling fan, and buzzer controller (/sys/class/leds/nas200:*)
+	  - nas200-buttond: Power, Reset, Backup, and USB Eject button evdev daemon
+	  - nas200-fand: Smart fan, SATA disk presence LED, and disk-full alert daemon
+	  - nas200-mdnsd: Zero-dependency RFC 6762 mDNS responder (<hostname>.local)

@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-VERSION="${1:-0.1.0}"
+VERSION="${1:-$(cat VERSION 2>/dev/null || echo 0.3.0)}"
 KERNEL="out/flash/images/bzImage"
 FLASH_ROOTFS="out/flash/images/rootfs.squashfs"
 USB_IMG_SRC="out/release/nas200-usb-disk-v${VERSION}.img"
@@ -154,9 +154,59 @@ curl -sf -u admin:nas200 -X POST \
 curl -sf -u admin:nas200 -X POST \
     --data-urlencode "keys=${TEST_PUBKEY}
 ${EXTRA_KEY}" \
+    --data-urlencode "rootpass=nas200-test-pw!" \
     "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=ssh" | grep -q '"ok":true'
-ssh "${SSH_OPTS[@]}" root@127.0.0.1 "grep -Fq 'I+test/key=check' /cfg/ssh/authorized_keys"
-echo "PASS: SSH, SCP, SFTP, and Web UI network + SSH key URL-decoding/persistence verified!"
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 sh -s <<'EOF'
+set -e
+grep -Fq 'I+test/key=check' /cfg/ssh/authorized_keys
+grep -q '^\$' /cfg/config/root.passhash
+grep -Fq "$(cat /cfg/config/root.passhash)" /etc/shadow
+EOF
+
+# Verify strict Web UI input filtering & sanitized diagnostic bundle download
+curl -sf -u admin:nas200 -X POST \
+    --data-urlencode "keys=command=\"id\" ssh-ed25519 AAAA" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=ssh" | grep -q '"ok":false'
+curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=diag" > "$TMPDIR/diag.txt"
+grep -q "NAS200+ Sanitized Diagnostic Bundle" "$TMPDIR/diag.txt"
+! grep -q "nas200-test-pw!" "$TMPDIR/diag.txt"
+
+# Verify new USB OS features: tools installed, telemetry sampling, headless download manager, MiniDLNA toggle, USB-serial probe
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 "command -v curl minidlnad LCDd lsusb stty >/dev/null"
+curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=telemetry&sample=1" | grep -q '"samples":\['
+curl -sf -u admin:nas200 -X POST \
+    --data-urlencode "cmd=add" \
+    --data-urlencode "url=http://admin:nas200@127.0.0.1/style.css" \
+    --data-urlencode "filename=dl_test.css" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=downloads" | tee "$TMPDIR/dl_resp.json" | grep -q '"ok":true'
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 sh -s <<'EOF'
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -s /srv/data/downloads/dl_test.css ] && exit 0
+    sleep 1
+done
+echo "=== Download failed! Debug: ===" >&2
+ls -la /run/nas200-dl /srv/data/downloads 2>&1 >&2 || true
+cat /run/nas200-dl/* 2>&1 >&2 || true
+exit 1
+EOF
+curl -sf -u admin:nas200 -X POST \
+    --data-urlencode "cmd=save" \
+    --data-urlencode "enable=1" \
+    --data-urlencode "name=NAS200 Test" \
+    --data-urlencode "dir=/srv/data/media" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=minidlna" | grep -q '"ok":true'
+sleep 1
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 "/etc/init.d/S53minidlna status | grep -q running"
+curl -sf -u admin:nas200 -X POST \
+    --data-urlencode "cmd=save" \
+    --data-urlencode "enable=0" \
+    --data-urlencode "name=NAS200 Test" \
+    --data-urlencode "dir=/srv/data/media" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=minidlna" | grep -q '"ok":true'
+curl -sf -u admin:nas200 -X POST \
+    --data-urlencode "cmd=probe_usb" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=lcd" | grep -q '"ok":true'
+echo "PASS: SSH, SCP, SFTP, root password, input filtering, diagnostics, telemetry, downloads, MiniDLNA & USB-serial verified!"
 
 echo "=== [Test 3/5] Testing Atomic A/B OTA Update (Slot A -> Slot B -> Auto-Confirm) ==="
 curl -sf -u admin:nas200 -X POST \
@@ -186,7 +236,7 @@ PY
 
 echo "=== [Test 4/5] Testing Automatic A/B Rollback on Failed Pending Slot ==="
 # Simulate Slot A pending with BOOT_TRIES=2 (already failed 2 boot attempts) -> preinit MUST roll back to Slot B
-ssh "${SSH_OPTS[@]}" root@127.0.0.1 "mount -o remount,rw /cfg && printf 'ACTIVE_SLOT=B\nPENDING_SLOT=A\nBOOT_TRIES=2\nSLOT_A_VERSION=bad\nSLOT_B_VERSION=0.1.0\n' > /cfg/bootstate && sync && mount -o remount,ro /cfg"
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 "mount -o remount,rw /cfg && printf 'ACTIVE_SLOT=B\nPENDING_SLOT=A\nBOOT_TRIES=2\nSLOT_A_VERSION=bad\nSLOT_B_VERSION=${VERSION}\n' > /cfg/bootstate && sync && mount -o remount,ro /cfg"
 stop_qemu
 
 start_qemu "${USB_DRIVES[@]}"
@@ -211,6 +261,10 @@ assert d["profile"] == "flash", f"Expected flash rescue fallback, got {d['profil
 assert d["slot"] == "FLASH", f"Expected FLASH slot, got {d['slot']}"
 print("PASS: Flash Rescue fallback booted cleanly without USB drive!")
 PY
+# Verify USB A/B OTA is cleanly rejected when running from Flash Rescue tmpfs /cfg
+curl -sf -u admin:nas200 -X POST \
+    --data-binary "not-a-usb-boot" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=update_usb" | grep -q '"ok":false'
 stop_qemu
 
 echo "=== ALL 5 QEMU END-TO-END TESTS PASSED (i486 / 32 MB RAM)! ==="

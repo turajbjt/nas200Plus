@@ -31,9 +31,12 @@ KERNEL_OFFSET = 0x000000
 KERNEL_MAX = 0x1C0000          # 1,792 KB (mtd0)
 ROOTFS_OFFSET = 0x1C0000
 ROOTFS_PART_SIZE = 0x600000    # 6,144 KB (mtd1)
+ERASE_BLOCK_SIZE = 0x020000    # 128 KB NOR flash erase block
 PID_LEN = 0x46                 # 70 bytes
-PID_OFFSET_1 = 0x7BFFBA        # End of mtd1
-ROOTFS_MAX = PID_OFFSET_1 - ROOTFS_OFFSET  # 0x5fffba (avoid PID overwrite!)
+PID_OFFSET_1 = 0x7BFFBA        # End of mtd1 (inside final 128 KB erase block)
+ROOTFS_MAX = PID_OFFSET_1 - ROOTFS_OFFSET  # 0x5fffba (factory image writes PID explicitly)
+# Runtime flashcp erases whole 128 KB blocks; keep flash OTA rootfs below final erase block to preserve PID
+FLASH_OTA_ROOTFS_MAX = ROOTFS_PART_SIZE - ERASE_BLOCK_SIZE  # 0x5e0000 (6,016 KiB)
 MD5_OFFSET = 0x7DFFE0          # End of mtd2 (FLASH_SIZE - 0x20020)
 MD5_LEN = 0x20                 # 32 ASCII hex bytes
 REDBOOT_OFFSET = 0x7E0000
@@ -160,8 +163,10 @@ def pack_flash_ota(
     rootfs = rootfs_path.read_bytes()
     if len(kernel) == 0 or len(kernel) > KERNEL_MAX:
         raise ValueError(f"Kernel exceeds mtd0 ({len(kernel)} > {KERNEL_MAX})")
-    if len(rootfs) == 0 or len(rootfs) > ROOTFS_MAX:
-        raise ValueError(f"Rootfs exceeds mtd1 ({len(rootfs)} > {ROOTFS_MAX})")
+    if len(rootfs) == 0 or len(rootfs) > FLASH_OTA_ROOTFS_MAX:
+        raise ValueError(
+            f"Rootfs exceeds safe flash OTA mtd1 limit ({len(rootfs)} > {FLASH_OTA_ROOTFS_MAX}, preserves final 128 KiB PID block)"
+        )
 
     manifest = {
         "type": "nas200-flash-ota",

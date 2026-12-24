@@ -1,0 +1,118 @@
+#!/bin/sh
+# nas200-lcdd: Lightweight live status pusher for USB-to-Serial character LCDs (HD44780/MatrixOrbital/CFontz)
+# Supports both:
+#   - LCD_MODE=serial  : writes rotating frames directly to /dev/ttyUSB* or /dev/ttyACM*
+#   - LCD_MODE=lcdproc : pushes live screens to local LCDd (lcdproc) over TCP 127.0.0.1:13666
+
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+LCD_MODE="off"
+LCD_DEV="/dev/ttyUSB0"
+LCD_BAUD="9600"
+LCD_SIZE="16x2"
+[ -r /cfg/config/lcd.conf ] && . /cfg/config/lcd.conf
+
+COLS="${LCD_SIZE%x*}"
+ROWS="${LCD_SIZE#*x}"
+case "$COLS" in ""|*[!0-9]*) COLS=16 ;; esac
+case "$ROWS" in ""|*[!0-9]*) ROWS=2 ;; esac
+
+pad_line() {
+    printf "%-${COLS}.${COLS}s" "$1"
+}
+
+collect_lines() {
+    HOST="$(hostname 2>/dev/null || echo nas200)"
+    IP="$(ip -4 addr show eth0 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]; exit}')"
+    [ -n "$IP" ] || IP="no-ip"
+    SLOT="$(cat /run/booted_slot 2>/dev/null || echo A)"
+    LOAD="$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo 0.00)"
+    MEM="$(awk '/MemTotal:/{t=$2} /MemAvailable:/{a=$2} END{if(t>0) printf "%d/%dM", int((t-a)/1024), int(t/1024); else print "0M"}' /proc/meminfo)"
+    RAID="No RAID"
+    if grep -q '^md[0-9]' /proc/mdstat 2>/dev/null; then
+        if grep -q 'recovery\|resync\|check' /proc/mdstat 2>/dev/null; then
+            PCT="$(grep -oE '[0-9]+\.[0-9]+%' /proc/mdstat | head -n 1)"
+            RAID="RAID sync ${PCT:-...}"
+        elif grep -qE '\[.*_.*\]|\(F\)' /proc/mdstat 2>/dev/null; then
+            RAID="RAID DEGRADED!"
+        else
+            RAID="RAID OK"
+        fi
+    fi
+    TEMP="$(awk '/temperature/ {t=$3; exit} END{print (t ? t : "n/a")}' /run/nas200-health.log 2>/dev/null || echo "n/a")"
+
+    L1="${HOST} [${SLOT}]"
+    L2="${IP}"
+    L3="CPU:${LOAD} ${MEM}"
+    L4="${RAID} T:${TEMP}"
+}
+
+run_serial() {
+    [ -c "$LCD_DEV" ] || exit 1
+    stty -F "$LCD_DEV" "$LCD_BAUD" cs8 -cstopb -parenb -echo raw 2>/dev/null || true
+    page=0
+    while [ -c "$LCD_DEV" ]; do
+        collect_lines
+        if [ "$ROWS" -ge 4 ]; then
+            printf '\033[2J\033[H%s\r\n%s\r\n%s\r\n%s' \
+                "$(pad_line "$L1")" "$(pad_line "$L2")" "$(pad_line "$L3")" "$(pad_line "$L4")" > "$LCD_DEV" 2>/dev/null || break
+        else
+            if [ $((page % 2)) -eq 0 ]; then
+                printf '\033[2J\033[H%s\r\n%s' "$(pad_line "$L1")" "$(pad_line "$L2")" > "$LCD_DEV" 2>/dev/null || break
+            else
+                printf '\033[2J\033[H%s\r\n%s' "$(pad_line "$L3")" "$(pad_line "$L4")" > "$LCD_DEV" 2>/dev/null || break
+            fi
+            page=$((page + 1))
+        fi
+        sleep 5
+    done
+}
+
+run_lcdproc() {
+    # Wait briefly for LCDd to open 127.0.0.1:13666
+    tries=0
+    while [ "$tries" -lt 10 ]; do
+        nc -z 127.0.0.1 13666 2>/dev/null && break
+        sleep 1
+        tries=$((tries + 1))
+    done
+    (
+        echo "hello"
+        echo "client_set -name {NAS200+}"
+        echo "screen_add nas"
+        echo "screen_set nas -name {NAS200+} -heartbeat off"
+        echo "widget_add nas l1 string"
+        echo "widget_add nas l2 string"
+        if [ "$ROWS" -ge 4 ]; then
+            echo "widget_add nas l3 string"
+            echo "widget_add nas l4 string"
+        fi
+        page=0
+        while true; do
+            collect_lines
+            if [ "$ROWS" -ge 4 ]; then
+                printf 'widget_set nas l1 1 1 {%s}\n' "$(pad_line "$L1")"
+                printf 'widget_set nas l2 1 2 {%s}\n' "$(pad_line "$L2")"
+                printf 'widget_set nas l3 1 3 {%s}\n' "$(pad_line "$L3")"
+                printf 'widget_set nas l4 1 4 {%s}\n' "$(pad_line "$L4")"
+            else
+                if [ $((page % 2)) -eq 0 ]; then
+                    printf 'widget_set nas l1 1 1 {%s}\n' "$(pad_line "$L1")"
+                    printf 'widget_set nas l2 1 2 {%s}\n' "$(pad_line "$L2")"
+                else
+                    printf 'widget_set nas l1 1 1 {%s}\n' "$(pad_line "$L3")"
+                    printf 'widget_set nas l2 1 2 {%s}\n' "$(pad_line "$L4")"
+                fi
+                page=$((page + 1))
+            fi
+            sleep 5
+        done
+    ) | nc 127.0.0.1 13666 >/dev/null 2>&1
+}
+
+case "$LCD_MODE" in
+    serial)  run_serial ;;
+    lcdproc) run_lcdproc ;;
+    *)       exit 0 ;;
+esac

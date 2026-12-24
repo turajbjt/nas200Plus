@@ -1,0 +1,88 @@
+name: NAS200+ Firmware CI
+
+on:
+  push:
+    branches: [master, main]
+    tags: ["v*"]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+    inputs:
+      full_build:
+        description: "Run full Buildroot Docker build + QEMU i486/32MB verification"
+        type: boolean
+        default: true
+
+jobs:
+  lint-and-unit:
+    name: Shell, Python, JS, C & Unit Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax check (POSIX sh -n / bash -n)
+        run: |
+          set -e
+          for f in \
+            buildroot/board/nas200/post-build.sh \
+            buildroot/board/nas200/overlay-flash/sbin/nas200-preinit \
+            buildroot/board/nas200/overlay-common/etc/init.d/* \
+            buildroot/board/nas200/overlay-common/usr/sbin/* \
+            buildroot/board/nas200/overlay-common/usr/share/udhcpc/default.script.d/* \
+            webui/cgi-bin/api.cgi; do
+            [ -f "$f" ] || continue
+            echo "Checking $f"
+            sh -n "$f"
+          done
+          bash -n tools/qemu_test.sh
+
+      - name: Python syntax check & unit tests
+        run: |
+          python3 -m py_compile tools/mkfw.py tools/mkusb.py tools/test_mkfw.py
+          make test-unit
+
+      - name: Web UI inline JavaScript syntax check
+        run: |
+          python3 -c "import pathlib, re, subprocess; js = re.search(r'<script>(.*)</script>', pathlib.Path('webui/index.html').read_text(), re.S).group(1); subprocess.run(['node', '--check'], input=js, text=True, check=True)"
+
+      - name: Compile nas200-tools host warning check (-Wall -Wextra -Werror)
+        run: |
+          make -C buildroot/package/nas200-tools/src \
+            CC=gcc CFLAGS="-Os -Wall -Wextra -Werror" all
+          make -C buildroot/package/nas200-tools/src clean
+
+  build-and-qemu:
+    name: Build Tier 3 Firmware & Live QEMU E2E
+    needs: lint-and-unit
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host QEMU & disk tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs fdisk util-linux openssh-client curl
+
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: nas200plus-dl-${{ hashFiles('buildroot/configs/*_defconfig', 'docker/Dockerfile') }}
+          restore-keys: nas200plus-dl-
+
+      - name: Build reproducible Docker builder
+        run: make docker
+
+      - name: Build Flash Rescue & USB A/B images
+        run: make all
+
+      - name: Run 5-stage QEMU i486/32MB verification suite
+        run: make test-qemu
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nas200-plus-firmware
+          path: out/release/*
+          retention-days: 14

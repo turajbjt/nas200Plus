@@ -45,9 +45,23 @@ cmd_mac() {
     esac
 }
 
+has_leds_sysfs() {
+    [ -d /sys/class/leds/nas200:green:power ] && command -v nas200-ctl >/dev/null 2>&1
+}
+
 cmd_led() {
     state="${1:-ready}"
-    # GPIO 0 = Red LED (active LOW), GPIO 1 = Ready/Blue-Green LED (active LOW)
+    if has_leds_sysfs; then
+        case "$state" in
+            ready)       nas200-ctl ready ;;
+            error|rescue) nas200-ctl error ;;
+            boot|amber)  nas200-ctl booting ;;
+            upgrading)   nas200-ctl upgrading ;;
+            off)         nas200-ctl all_off ;;
+        esac
+        return 0
+    fi
+    # Fallback via libgpiod when leds-gpio is not bound (GPIO 0=Red, GPIO 1=Ready, active LOW)
     case "$state" in
         ready)
             gpio_set_pin 0 1
@@ -57,7 +71,7 @@ cmd_led() {
             gpio_set_pin 0 0
             gpio_set_pin 1 1
             ;;
-        boot|amber)
+        boot|amber|upgrading)
             gpio_set_pin 0 0
             gpio_set_pin 1 0
             ;;
@@ -70,24 +84,43 @@ cmd_led() {
 
 cmd_fan() {
     state="${1:-on}"
-    # GPIO 57 = Cooling fan (active HIGH)
+    # Prefer sysfs leds-gpio (/sys/class/leds/nas200:misc:fan), fallback to GPIO 57 (active HIGH)
     case "$state" in
         on|1)
-            gpio_set_pin 57 1
+            if [ -d /sys/class/leds/nas200:misc:fan ] && command -v nas200-ctl >/dev/null 2>&1; then
+                nas200-ctl fan_on
+            else
+                gpio_set_pin 57 1
+            fi
             echo "on" > /run/fan_state 2>/dev/null || true
             ;;
         off|0)
-            gpio_set_pin 57 0
+            if [ -d /sys/class/leds/nas200:misc:fan ] && command -v nas200-ctl >/dev/null 2>&1; then
+                nas200-ctl fan_off
+            else
+                gpio_set_pin 57 0
+            fi
             echo "off" > /run/fan_state 2>/dev/null || true
             ;;
         status)
-            cat /run/fan_state 2>/dev/null || echo "on"
+            if [ -r /sys/class/leds/nas200:misc:fan/brightness ]; then
+                [ "$(cat /sys/class/leds/nas200:misc:fan/brightness 2>/dev/null || echo 1)" = "0" ] && echo "off" || echo "on"
+            else
+                cat /run/fan_state 2>/dev/null || echo "on"
+            fi
             ;;
     esac
 }
 
 cmd_beep() {
     count="${1:-1}"
+    if [ -d /sys/class/leds/nas200:misc:buzzer ] && command -v nas200-ctl >/dev/null 2>&1; then
+        case "$count" in
+            1) nas200-ctl beep1; return 0 ;;
+            2) nas200-ctl beep2; return 0 ;;
+            3) nas200-ctl beep3; return 0 ;;
+        esac
+    fi
     i=0
     while [ "$i" -lt "$count" ]; do
         gpio_set_pin 53 1
@@ -102,11 +135,13 @@ cmd_poweroff() {
     cmd_led error
     nas200-storage umount 2>/dev/null || true
     sync
-    # On physical NAS200, GPIO 55 high + GPIO 17 rising edge cuts ATX power latch
-    gpio_set_pin 55 1
-    gpio_set_pin 17 0
-    usleep 100000 2>/dev/null || sleep 1
-    gpio_set_pin 17 1
+    # arch/x86/platform/nas200 installs pm_power_off (GPIO 55 + GPIO 17); also assert via gpioset fallback
+    if ! has_leds_sysfs; then
+        gpio_set_pin 55 1
+        gpio_set_pin 17 0
+        usleep 100000 2>/dev/null || sleep 1
+        gpio_set_pin 17 1
+    fi
     poweroff -f
 }
 

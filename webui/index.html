@@ -3,22 +3,33 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>NAS200+ Control</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header>
-  <h1>NAS200+ <span id="badge" class="badge">...</span></h1>
+  <div class="head-row">
+    <h1>NAS200+ <span id="badge" class="badge">...</span></h1>
+    <div class="pills">
+      <span id="ntp-badge" class="badge">NTP: ...</span>
+      <span id="health-badge" class="badge">Health: ...</span>
+    </div>
+  </div>
   <div id="meta" class="muted">Loading system status...</div>
 </header>
+
+<div id="health-banner" class="banner"></div>
 
 <main>
   <section class="card">
     <h2>System</h2>
     <div id="sys-grid" class="kv"></div>
+    <div id="sys-bars" class="bars"></div>
     <div class="actions">
-      <button onclick="doPower('fan_toggle')">Toggle Fan</button>
-      <button onclick="doPower('reboot')">Reboot</button>
+      <button class="secondary" onclick="doPower('fan_toggle')">Toggle Fan</button>
+      <button class="secondary" onclick="doHealth('check')">Health Check</button>
+      <button class="secondary" onclick="doPower('reboot')">Reboot</button>
       <button class="danger" onclick="doPower('poweroff')">Power Off</button>
     </div>
   </section>
@@ -27,43 +38,54 @@
     <h2>Storage &amp; RAID</h2>
     <div id="disks"></div>
     <pre id="mdstat" class="mono"></pre>
+    <pre id="md-detail" class="mono"></pre>
     <div class="actions">
       <button onclick="doStorage('mount')">Scan &amp; Mount</button>
-      <button onclick="loadStatus()">Refresh</button>
+      <button class="secondary" onclick="doStorage('spindown')">Spin Down Drives</button>
+      <button class="secondary" onclick="doStorage('scrub')">RAID Scrub</button>
+      <button class="secondary" onclick="loadStatus()">Refresh</button>
     </div>
   </section>
 
   <section class="card">
     <h2>Network</h2>
     <form id="net-form" onsubmit="saveNet(event)">
-      <label>Hostname <input name="hostname" id="f-host"></label>
-      <label>Mode
-        <select name="mode" id="f-mode">
-          <option value="dhcp">DHCP (with static fallback)</option>
-          <option value="static">Static IP</option>
-        </select>
-      </label>
-      <label>IP Address <input name="ipaddr" id="f-ip"></label>
-      <label>Netmask <input name="netmask" id="f-mask"></label>
-      <label>Gateway <input name="gateway" id="f-gw"></label>
-      <label>DNS <input name="dns" id="f-dns"></label>
+      <div class="row">
+        <label>Hostname <input name="hostname" id="f-host" maxlength="63"></label>
+        <label>Mode
+          <select name="mode" id="f-mode">
+            <option value="dhcp">DHCP (with static fallback)</option>
+            <option value="static">Static IP</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>IP Address <input name="ipaddr" id="f-ip"></label>
+        <label>Netmask <input name="netmask" id="f-mask"></label>
+      </div>
+      <div class="row">
+        <label>Gateway <input name="gateway" id="f-gw"></label>
+        <label>DNS <input name="dns" id="f-dns"></label>
+      </div>
       <label>NTP Server <input name="ntp" id="f-ntp"></label>
       <button type="submit">Save Network</button>
     </form>
   </section>
 
   <section class="card">
-    <h2>SSH / SFTP Access</h2>
+    <h2>SSH / SFTP &amp; Web Access</h2>
     <form id="ssh-form" onsubmit="saveSsh(event)">
       <label>Root Authorized Keys (Ed25519 recommended)
         <textarea name="keys" id="f-keys" rows="4" placeholder="ssh-ed25519 AAAA..."></textarea>
       </label>
-      <label>New Root SSH Password (leave blank to keep)
-        <input type="password" name="rootpass" id="f-rpass">
-      </label>
-      <label>New Web Admin Password (leave blank to keep)
-        <input type="password" name="webpass" id="f-wpass">
-      </label>
+      <div class="row">
+        <label>New Root SSH Password
+          <input type="password" name="rootpass" id="f-rpass" placeholder="Leave blank to keep">
+        </label>
+        <label>New Web Admin Password
+          <input type="password" name="webpass" id="f-wpass" placeholder="Leave blank to keep">
+        </label>
+      </div>
       <label class="inline">
         <input type="checkbox" name="keyonly" id="f-keyonly"> Disable SSH password auth (key-only)
       </label>
@@ -72,9 +94,35 @@
   </section>
 
   <section class="card">
+    <h2>Clock &amp; Health Alerts</h2>
+    <div id="ntp-info" class="muted"></div>
+    <form id="clock-form" class="mt" onsubmit="setClock(event)">
+      <label>Manual UTC Clock (air-gapped LAN)
+        <input name="utc" id="f-utc" placeholder="YYYY-MM-DD HH:MM:SS">
+      </label>
+      <div class="actions">
+        <button type="button" class="secondary" onclick="fillBrowserUtc()">Use Browser UTC</button>
+        <button type="submit">Set UTC Clock</button>
+        <button type="button" class="secondary" onclick="syncNtp()">NTP Sync Now</button>
+      </div>
+    </form>
+    <form id="alert-form" class="mt" onsubmit="saveAlerts(event)">
+      <div class="row">
+        <label>LAN SMTP Relay <input name="smtp" id="f-smtp" placeholder="mail.lan or 192.168.1.10"></label>
+        <label>Alert Recipient <input name="email" id="f-email" placeholder="admin@lan.local"></label>
+      </div>
+      <label>From Address <input name="from" id="f-from" placeholder="nas200@local"></label>
+      <div class="actions">
+        <button type="submit">Save Alerts</button>
+        <button type="button" class="secondary" onclick="doHealth('test_email')">Send Test Email</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
     <h2>Firmware Update (Atomic A/B)</h2>
     <p class="muted">Upload a verified <code>.tar.gz</code> USB A/B OTA bundle (or Flash Rescue OTA). SHA-256 is verified before and after writing; RedBoot is never modified.</p>
-    <form id="ota-form" onsubmit="uploadOta(event)">
+    <form id="ota-form" class="mt" onsubmit="uploadOta(event)">
       <label>Update Target
         <select id="ota-target">
           <option value="usb">USB OS Slot A/B (Recommended)</option>
@@ -88,6 +136,105 @@
     </form>
     <pre id="ota-log" class="mono"></pre>
   </section>
+
+  <section class="card span-all">
+    <h2>System Telemetry (Real-Time &amp; History)</h2>
+    <div class="actions">
+      <button class="secondary" onclick="loadTelemetry(true)">Sample Now</button>
+      <label class="inline" style="margin:0"><input type="checkbox" id="live-tel" onchange="toggleLiveTelemetry()"> Live 5s polling</label>
+    </div>
+    <div id="tel-charts" class="charts"></div>
+  </section>
+
+  <section class="card">
+    <h2>Download Manager (Headless Overnight)</h2>
+    <p class="muted">Downloads stream directly to SATA storage (<code>/srv/data/downloads</code>) in the background and continue after closing your browser.</p>
+    <form id="dl-form" class="mt" onsubmit="addDownload(event)">
+      <label>HTTP / HTTPS URL <input name="url" id="f-dl-url" placeholder="https://example.com/archive.iso" required></label>
+      <div class="row">
+        <label>Save As (optional) <input name="filename" id="f-dl-name" placeholder="auto from URL"></label>
+        <label>Rate Limit KB/s (0 = max) <input type="number" name="limit" id="f-dl-limit" value="0" min="0"></label>
+      </div>
+      <div class="actions">
+        <button type="submit">Start Background Download</button>
+        <button type="button" class="secondary" onclick="clearDownloads()">Clear Finished</button>
+      </div>
+    </form>
+    <div id="dl-list" class="mt"></div>
+  </section>
+
+  <section class="card">
+    <h2>Media Streaming (MiniDLNA)</h2>
+    <div id="dlna-status" class="muted">Status: ...</div>
+    <form id="dlna-form" class="mt" onsubmit="saveDlna(event)">
+      <label class="inline"><input type="checkbox" name="enable" id="f-dlna-en"> Enable MiniDLNA (UPnP-AV / DLNA on port 8200, zero transcoding)</label>
+      <div class="row">
+        <label>Friendly Name <input name="name" id="f-dlna-name" placeholder="NAS200+ Media"></label>
+        <label>Media Directory <input name="dir" id="f-dlna-dir" placeholder="/srv/data/media"></label>
+      </div>
+      <div class="actions">
+        <button type="submit">Save &amp; Apply</button>
+        <button type="button" class="secondary" onclick="rescanDlna()">Rescan Media Library</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>USB Hardware &amp; Character LCD</h2>
+    <div id="usb-list" class="muted">Attached USB devices: ...</div>
+    <form id="lcd-form" class="mt" onsubmit="saveLcd(event)">
+      <div class="row">
+        <label>LCD Mode
+          <select name="mode" id="f-lcd-mode">
+            <option value="off">Disabled</option>
+            <option value="serial">Direct USB-Serial (HD44780 / TTL backpack)</option>
+            <option value="lcdproc">LCDproc Daemon (LCDd)</option>
+          </select>
+        </label>
+        <label>LCDproc Driver
+          <select name="driver" id="f-lcd-drv">
+            <option value="hd44780">hd44780</option>
+            <option value="CFontz">CFontz</option>
+            <option value="CFontzPacket">CFontzPacket</option>
+            <option value="MtxOrb">MtxOrb</option>
+            <option value="text">text</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>Serial Device <input name="dev" id="f-lcd-dev" value="/dev/ttyUSB0"></label>
+        <label>Baud
+          <select name="baud" id="f-lcd-baud">
+            <option value="9600">9600</option>
+            <option value="19200">19200</option>
+            <option value="38400">38400</option>
+            <option value="57600">57600</option>
+            <option value="115200">115200</option>
+          </select>
+        </label>
+        <label>Geometry
+          <select name="size" id="f-lcd-size">
+            <option value="16x2">16x2</option>
+            <option value="20x2">20x2</option>
+            <option value="20x4">20x4</option>
+          </select>
+        </label>
+      </div>
+      <div class="actions">
+        <button type="submit">Save &amp; Apply LCD</button>
+        <button type="button" class="secondary" onclick="probeUsb()">Probe USB-Serial Drivers</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card span-all">
+    <h2>Logs, Active Clients &amp; Diagnostics</h2>
+    <div class="actions">
+      <button class="secondary" onclick="loadLogs()">Load / Refresh Logs</button>
+      <a class="btn secondary" href="/cgi-bin/api.cgi?action=diag">Download Sanitized Diagnostic Bundle (.txt)</a>
+    </div>
+    <pre id="log-out" class="mono">Click "Load / Refresh Logs" to inspect syslog, active connections, and health output.</pre>
+  </section>
 </main>
 
 <div id="toast"></div>
@@ -100,43 +247,101 @@ function toast(msg, err) {
   t.className = err ? 'show err' : 'show';
   setTimeout(() => t.className = '', 4500);
 }
-async function api(action, body, isRaw) {
+async function api(action, body, isRaw, extraQs) {
   const opts = body !== undefined ? { method: 'POST', body } : { method: 'GET' };
   if (!isRaw && body !== undefined) opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
-  const r = await fetch('/cgi-bin/api.cgi?action=' + encodeURIComponent(action), opts);
+  const url = '/cgi-bin/api.cgi?action=' + encodeURIComponent(action) + (extraQs ? '&' + extraQs : '');
+  const r = await fetch(url, opts);
   const txt = await r.text();
   try { return JSON.parse(txt); } catch { return { ok: r.ok, message: txt }; }
+}
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = String(text);
+  return node;
+}
+function makeTable(headers, rows) {
+  const tbl = document.createElement('table');
+  const trHead = document.createElement('tr');
+  for (const h of headers) trHead.appendChild(el('th', h));
+  tbl.appendChild(trHead);
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    for (const cell of r) tr.appendChild(el('td', cell));
+    tbl.appendChild(tr);
+  }
+  return tbl;
+}
+function makeBar(label, used, total, unit) {
+  const wrap = document.createElement('div');
+  const pct = total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 100))) : 0;
+  const lbl = el('div', undefined, 'bar-lbl');
+  lbl.append(el('span', label), el('span', `${used} / ${total} ${unit} (${pct}%)`));
+  const bar = el('div', undefined, 'bar');
+  const fill = document.createElement('i');
+  fill.style.width = pct + '%';
+  if (pct >= 90) fill.className = 'err';
+  else if (pct >= 75) fill.className = 'warn';
+  bar.appendChild(fill);
+  wrap.append(lbl, bar);
+  return wrap;
 }
 async function loadStatus() {
   const d = await api('status');
   if (!d || !d.version) return;
   $('badge').textContent = d.profile === 'usb' ? ('USB SLOT ' + d.slot) : 'FLASH RESCUE';
   $('badge').className = 'badge ' + (d.profile === 'usb' ? 'ok' : 'warn');
-  $('meta').textContent = `${d.hostname} • v${d.version} • Kernel ${d.kernel} • IP ${d.ip} (${d.mac})`;
-  $('sys-grid').innerHTML = [
+  $('meta').textContent = `${d.hostname} • v${d.version} • Kernel ${d.kernel} • IP ${d.ip} (${d.mac}) • ${d.utc_time || ''}`;
+
+  const ntp = d.ntp || { state: 'WAITING', message: '' };
+  $('ntp-badge').textContent = 'NTP: ' + ntp.state;
+  $('ntp-badge').className = 'badge ' + (ntp.state === 'SYNCED' ? 'ok' : 'warn');
+  $('ntp-info').textContent = ntp.message || '';
+
+  const hl = d.health || { level: 'OK', message: '' };
+  const hCls = hl.level === 'CRIT' ? 'err' : (hl.level === 'WARN' ? 'warn' : 'ok');
+  $('health-badge').textContent = 'Health: ' + hl.level;
+  $('health-badge').className = 'badge ' + hCls;
+  $('health-banner').textContent = hl.message || '';
+  $('health-banner').className = 'banner ' + hCls;
+
+  const kvRows = [
     ['Uptime', d.uptime],
-    ['RAM Used / Total', `${d.mem_used_mb} / ${d.mem_total_mb} MB`],
-    ['Swap Used / Total', `${d.swap_used_mb} / ${d.swap_total_mb} MB`],
+    ['UTC Clock', d.utc_time || 'n/a'],
     ['Fan', d.fan],
     ['Active / Pending Slot', `${d.active_slot} / ${d.pending_slot || 'none'}`],
     ['Slot A / B Versions', `${d.slot_a_ver} / ${d.slot_b_ver}`]
-  ].map(([k,v]) => `<div><span class="k">${k}</span><span class="v">${v}</span></div>`).join('');
+  ].map(([k, v]) => {
+    const row = document.createElement('div');
+    row.append(el('span', k, 'k'), el('span', v, 'v'));
+    return row;
+  });
+  $('sys-grid').replaceChildren(...kvRows);
+  $('sys-bars').replaceChildren(
+    makeBar('RAM Usage', d.mem_used_mb, d.mem_total_mb, 'MB'),
+    makeBar('Swap Usage', d.swap_used_mb, d.swap_total_mb, 'MB')
+  );
 
   const st = d.storage || { disks: [], mounts: [], mdstat: '' };
-  let html = '<table><tr><th>Device</th><th>Model</th><th>Size</th><th>SMART</th><th>Temp</th></tr>';
-  for (const x of (st.disks || [])) {
-    html += `<tr><td>${x.dev}</td><td>${x.model}</td><td>${x.size_gb} GiB</td><td>${x.smart}</td><td>${x.temp}</td></tr>`;
-  }
-  html += '</table>';
+  const tables = [
+    makeTable(
+      ['Device', 'Model', 'Size', 'SMART', 'Temp'],
+      (st.disks || []).map(x => [x.dev, x.model, `${x.size_gb} GiB`, x.smart, x.temp])
+    )
+  ];
   if ((st.mounts || []).length) {
-    html += '<table><tr><th>Mount</th><th>Device</th><th>Used / Total</th><th>Use%</th></tr>';
-    for (const m of st.mounts) {
-      html += `<tr><td>${m.mount}</td><td>${m.dev}</td><td>${m.used_mb} / ${m.total_mb} MB</td><td>${m.use_pct}</td></tr>`;
-    }
-    html += '</table>';
+    tables.push(
+      makeTable(
+        ['Mount', 'Device', 'Used / Total', 'Use%'],
+        st.mounts.map(m => [m.mount, m.dev, `${m.used_mb} / ${m.total_mb} MB`, m.use_pct])
+      )
+    );
   }
-  $('disks').innerHTML = html;
+  $('disks').replaceChildren(...tables);
   $('mdstat').textContent = (st.mdstat || 'No MD RAID arrays').replace(/;/g, '\n');
+  $('md-detail').textContent = d.md_detail || '';
+  $('md-detail').style.display = d.md_detail ? 'block' : 'none';
 
   if (d.net) {
     $('f-host').value = d.net.hostname || '';
@@ -151,6 +356,173 @@ async function loadStatus() {
     $('f-keys').value = d.ssh.keys || '';
     $('f-keyonly').checked = d.ssh.password_auth === 'no';
   }
+  if (d.alerts) {
+    $('f-smtp').value = d.alerts.smtp || '';
+    $('f-email').value = d.alerts.email || '';
+    $('f-from').value = d.alerts.from || 'nas200@local';
+  }
+  if (d.minidlna) {
+    $('f-dlna-en').checked = d.minidlna.enabled === '1';
+    $('f-dlna-name').value = d.minidlna.name || 'NAS200+ Media';
+    $('f-dlna-dir').value = d.minidlna.dir || '/srv/data/media';
+    $('dlna-status').textContent = d.minidlna.installed
+      ? `Status: ${d.minidlna.status} (port ${d.minidlna.port})`
+      : 'MiniDLNA not installed (Flash Rescue mode; boot USB OS to enable)';
+  }
+  if (d.lcd) {
+    $('f-lcd-mode').value = d.lcd.mode || 'off';
+    $('f-lcd-dev').value = d.lcd.dev || '/dev/ttyUSB0';
+    $('f-lcd-baud').value = d.lcd.baud || '9600';
+    $('f-lcd-drv').value = d.lcd.driver || 'hd44780';
+    $('f-lcd-size').value = d.lcd.size || '16x2';
+  }
+  renderUsb(d.usb_hw);
+  renderDownloads(d.downloads || []);
+}
+function renderUsb(hw) {
+  const box = $('usb-list');
+  if (!hw) { box.textContent = 'No USB devices detected'; return; }
+  const parts = [];
+  const serials = (hw.serial || []).length ? hw.serial.join(', ') : 'none';
+  parts.push(el('div', `USB-Serial ports: ${serials}`, 'muted'));
+  if ((hw.usb || []).length) {
+    parts.push(makeTable(
+      ['Bus', 'VID:PID', 'Product'],
+      hw.usb.map(u => [u.bus, `${u.vid}:${u.pid}`, [u.manufacturer, u.product].filter(Boolean).join(' ') || 'USB Device'])
+    ));
+  }
+  box.replaceChildren(...parts);
+}
+function renderDownloads(jobs) {
+  const box = $('dl-list');
+  if (!jobs.length) {
+    box.replaceChildren(el('div', 'No background downloads queued.', 'muted'));
+    return;
+  }
+  const tbl = document.createElement('table');
+  const hdr = document.createElement('tr');
+  for (const h of ['File', 'Size', 'Status', 'Action']) hdr.appendChild(el('th', h));
+  tbl.appendChild(hdr);
+  for (const j of jobs) {
+    const tr = document.createElement('tr');
+    tr.append(
+      el('td', (j.file || '').split('/').pop() || j.id),
+      el('td', `${j.size_mb} MB`),
+      el('td', j.status)
+    );
+    const tdAct = document.createElement('td');
+    if (j.status === 'downloading') {
+      const btn = el('button', 'Cancel', 'danger sm');
+      btn.type = 'button';
+      btn.onclick = () => cancelDownload(j.id);
+      tdAct.appendChild(btn);
+    } else {
+      tdAct.textContent = j.started || '';
+    }
+    tr.appendChild(tdAct);
+    tbl.appendChild(tr);
+  }
+  box.replaceChildren(tbl);
+}
+function makeSvgChart(title, unit, seriesList, maxHint) {
+  const box = el('div', undefined, 'chart-box');
+  const latest = seriesList.map(s => `${s.label}: ${s.vals.length ? s.vals[s.vals.length - 1] : 0}${unit}`).join(' · ');
+  const hdr = el('div', undefined, 'chart-hdr');
+  hdr.append(el('strong', title), el('span', latest));
+  box.appendChild(hdr);
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 240 80');
+  svg.setAttribute('class', 'chart-svg');
+
+  const allVals = seriesList.flatMap(s => s.vals);
+  const maxVal = Math.max(maxHint || 1, ...allVals, 1);
+
+  for (const s of seriesList) {
+    if (!s.vals.length) continue;
+    const pts = s.vals.map((v, idx) => {
+      const x = s.vals.length === 1 ? 240 : Math.round((idx / (s.vals.length - 1)) * 240);
+      const y = Math.round(76 - (Math.min(v, maxVal) / maxVal) * 70);
+      return `${x},${y}`;
+    });
+    const line = document.createElementNS(ns, 'polyline');
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke', s.color);
+    line.setAttribute('stroke-width', '2');
+    line.setAttribute('points', pts.join(' '));
+    svg.appendChild(line);
+  }
+  box.appendChild(svg);
+  return box;
+}
+let telTimer = null;
+async function loadTelemetry(sampleNow) {
+  const d = await api('telemetry', undefined, false, sampleNow ? 'sample=1' : '');
+  const s = (d && d.samples) || [];
+  $('tel-charts').replaceChildren(
+    makeSvgChart('CPU Load', '%', [{ label: 'CPU', color: '#38bdf8', vals: s.map(x => Number(x.cpu) || 0) }], 100),
+    makeSvgChart('Memory & Swap', '%', [
+      { label: 'RAM', color: '#22c55e', vals: s.map(x => Number(x.mem) || 0) },
+      { label: 'Swap', color: '#f59e0b', vals: s.map(x => Number(x.swap) || 0) }
+    ], 100),
+    makeSvgChart('Network (eth0)', ' KB/s', [
+      { label: 'RX', color: '#38bdf8', vals: s.map(x => Number(x.rx) || 0) },
+      { label: 'TX', color: '#a855f7', vals: s.map(x => Number(x.tx) || 0) }
+    ], 10)
+  );
+}
+function toggleLiveTelemetry() {
+  if (telTimer) { clearInterval(telTimer); telTimer = null; }
+  if ($('live-tel').checked) {
+    loadTelemetry(true);
+    telTimer = setInterval(() => loadTelemetry(true), 5000);
+  }
+}
+async function addDownload(e) {
+  e.preventDefault();
+  const fd = new URLSearchParams(new FormData(e.target));
+  fd.set('cmd', 'add');
+  const r = await api('downloads', fd.toString());
+  toast(r.message || 'Download queued', !r.ok);
+  if (r.ok) { $('f-dl-url').value = ''; $('f-dl-name').value = ''; }
+  loadStatus();
+}
+async function cancelDownload(id) {
+  const r = await api('downloads', 'cmd=cancel&id=' + encodeURIComponent(id));
+  toast(r.message || 'Cancelled', !r.ok);
+  loadStatus();
+}
+async function clearDownloads() {
+  const r = await api('downloads', 'cmd=clear');
+  toast(r.message || 'Cleared', !r.ok);
+  loadStatus();
+}
+async function saveDlna(e) {
+  e.preventDefault();
+  const fd = new URLSearchParams(new FormData(e.target));
+  fd.set('cmd', 'save');
+  const r = await api('minidlna', fd.toString());
+  toast(r.message || 'MiniDLNA updated', !r.ok);
+  loadStatus();
+}
+async function rescanDlna() {
+  const r = await api('minidlna', 'cmd=rescan');
+  toast(r.message || 'Rescan started', !r.ok);
+  loadStatus();
+}
+async function saveLcd(e) {
+  e.preventDefault();
+  const fd = new URLSearchParams(new FormData(e.target));
+  fd.set('cmd', 'save');
+  const r = await api('lcd', fd.toString());
+  toast(r.message || 'LCD saved', !r.ok);
+  loadStatus();
+}
+async function probeUsb() {
+  const r = await api('lcd', 'cmd=probe_usb');
+  toast(r.message || 'Probed', !r.ok);
+  if (r.usb_hw) renderUsb(r.usb_hw);
 }
 async function saveNet(e) {
   e.preventDefault();
@@ -176,6 +548,42 @@ async function doStorage(cmd) {
   toast(r.message || 'Done', !r.ok);
   loadStatus();
 }
+function fillBrowserUtc() {
+  const iso = new Date().toISOString();
+  $('f-utc').value = iso.slice(0, 10) + ' ' + iso.slice(11, 19);
+}
+async function setClock(e) {
+  e.preventDefault();
+  const fd = new URLSearchParams({ cmd: 'set_utc', utc: $('f-utc').value });
+  const r = await api('clock', fd.toString());
+  toast(r.message || 'Clock updated', !r.ok);
+  loadStatus();
+}
+async function syncNtp() {
+  const r = await api('clock', 'cmd=ntp_sync');
+  toast(r.message || 'NTP sync requested', !r.ok);
+  loadStatus();
+}
+async function saveAlerts(e) {
+  e.preventDefault();
+  const fd = new URLSearchParams(new FormData(e.target));
+  fd.set('cmd', 'save_alerts');
+  const r = await api('health', fd.toString());
+  toast(r.message || 'Alerts saved', !r.ok);
+}
+async function doHealth(cmd) {
+  const r = await api('health', 'cmd=' + encodeURIComponent(cmd));
+  toast(r.message || 'Done', !r.ok);
+  loadStatus();
+}
+async function loadLogs() {
+  const r = await api('logs');
+  if (!r || !r.ok) return toast('Failed to load logs', true);
+  $('log-out').textContent =
+    '=== Health Report ===\n' + (r.health_log || '') +
+    '\n\n=== Active TCP Connections ===\n' + (r.clients || '') +
+    '\n\n=== Syslog (recent) ===\n' + (r.syslog || '');
+}
 async function uploadOta(e) {
   e.preventDefault();
   const file = $('ota-file').files[0];
@@ -190,6 +598,7 @@ async function uploadOta(e) {
   loadStatus();
 }
 loadStatus();
+loadTelemetry(false);
 </script>
 </body>
 </html>
