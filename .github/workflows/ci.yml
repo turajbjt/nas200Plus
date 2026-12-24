@@ -29,7 +29,7 @@ jobs:
             buildroot/board/nas200/overlay-common/etc/init.d/* \
             buildroot/board/nas200/overlay-common/usr/sbin/* \
             buildroot/board/nas200/overlay-common/usr/share/udhcpc/default.script.d/* \
-            webui/cgi-bin/api.cgi; do
+            webui/cgi-bin/*.cgi; do
             [ -f "$f" ] || continue
             echo "Checking $f"
             sh -n "$f"

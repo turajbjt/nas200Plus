@@ -316,6 +316,162 @@
   .chart-hdr strong { color: var(--text-strong); }
   .chart-svg { inline-size: 100%; block-size: 82px; display: block; }
   button.sm { padding: 3px 8px; font-size: 0.75rem; }
+
+  .feat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px;
+    margin-block: 10px 12px;
+  }
+  .feat-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 0.83rem;
+    margin: 0;
+  }
+  .feat-item span { display: inline-flex; align-items: center; gap: 7px; }
+  .feat-item input { inline-size: auto; margin: 0; }
+
+  .crumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-block: 8px 10px;
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+  .photo-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+    gap: 10px;
+    margin-block-start: 10px;
+  }
+  .photo-tile {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    cursor: pointer;
+    padding: 0;
+    text-align: start;
+    color: var(--text);
+  }
+  .photo-tile:hover { border-color: var(--accent); }
+  .photo-tile img {
+    inline-size: 100%;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    display: block;
+    background: #060a12;
+  }
+  .photo-tile .cap {
+    padding: 5px 7px;
+    font-size: 0.74rem;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+    max-inline-size: min(94vw, 960px);
+    max-block-size: 92vh;
+    padding: 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+    color: var(--text);
+  }
+  dialog::backdrop {
+    background: rgba(4, 8, 16, 0.84);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+  dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+  .dlg-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .dlg-head h1 { font-size: 0.96rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dlg-img {
+    max-inline-size: 100%;
+    max-block-size: 72vh;
+    object-fit: contain;
+    border-radius: var(--radius-sm);
+    background: #05080f;
+    align-self: center;
+  }
+
+  .audio-bar {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 12px;
+    margin-block-start: 10px;
+    display: grid;
+    gap: 8px;
+  }
+  .audio-bar audio { inline-size: 100%; }
+  .track-active td { background: var(--accent-soft); color: var(--text-strong); font-weight: 600; }
+
+  #wizard-dialog { inline-size: min(94vw, 680px); }
+  .wiz-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-block-end: 10px;
+    border-block-end: 1px solid var(--border);
+  }
+  .wiz-step-pill {
+    font-size: 0.74rem;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .wiz-step-pill.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: #7dd3fc;
+    font-weight: 600;
+  }
+  .wiz-step-pill.done {
+    background: var(--ok-soft);
+    border-color: var(--ok-border);
+    color: var(--ok-text);
+  }
+  .wiz-body {
+    overflow-y: auto;
+    max-block-size: 62vh;
+    padding-block: 4px;
+  }
+  .wiz-note {
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: #e0f2fe;
+    font-size: 0.82rem;
+    margin-block-end: 10px;
+  }
+  .wiz-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-block-start: 10px;
+    border-block-start: 1px solid var(--border);
+  }
   #toast {
     position: fixed;
     inset-block-end: 18px;

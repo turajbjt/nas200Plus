@@ -1,0 +1,122 @@
+#!/bin/sh
+# nas200-features: Runtime opt-in manager for optional NAS200+ features & apps.
+# Every advanced feature defaults to OFF (0) to keep idle RAM/CPU overhead minimal.
+
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+CONF="/cfg/config/features.conf"
+
+load_defaults() {
+    FEATURE_TELEMETRY="0"
+    FEATURE_DOWNLOADS="0"
+    FEATURE_MINIDLNA="0"
+    FEATURE_PHOTOS="0"
+    FEATURE_AUDIO="0"
+    FEATURE_USB_LCD="0"
+    FEATURE_NFSD="0"
+    FEATURE_RSYNCD="0"
+    PHOTOS_DIR="/srv/data/photos"
+    AUDIO_DIR="/srv/data/music"
+    [ -r "$CONF" ] && . "$CONF"
+}
+
+json_esc() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r//g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
+}
+
+cmd_json() {
+    load_defaults
+    inst_dl=0; command -v curl >/dev/null 2>&1 && inst_dl=1
+    inst_dlna=0; command -v minidlnad >/dev/null 2>&1 && inst_dlna=1
+    inst_lcd=0; command -v LCDd >/dev/null 2>&1 && inst_lcd=1
+    inst_nfs=0; command -v rpc.nfsd >/dev/null 2>&1 && inst_nfs=1
+    inst_rsync=0; command -v rsync >/dev/null 2>&1 && inst_rsync=1
+    inst_stream=0; command -v nas200-stream >/dev/null 2>&1 && inst_stream=1
+
+    printf '{"telemetry":{"enabled":%s,"installed":1},"downloads":{"enabled":%s,"installed":%d},"minidlna":{"enabled":%s,"installed":%d},"photos":{"enabled":%s,"installed":%d,"dir":"%s"},"audio":{"enabled":%s,"installed":%d,"dir":"%s"},"usb_lcd":{"enabled":%s,"installed":1,"lcdproc":%d},"nfsd":{"enabled":%s,"installed":%d},"rsyncd":{"enabled":%s,"installed":%d}}\n' \
+        "$FEATURE_TELEMETRY" \
+        "$FEATURE_DOWNLOADS" "$inst_dl" \
+        "$FEATURE_MINIDLNA" "$inst_dlna" \
+        "$FEATURE_PHOTOS" "$inst_stream" "$(json_esc "$PHOTOS_DIR")" \
+        "$FEATURE_AUDIO" "$inst_stream" "$(json_esc "$AUDIO_DIR")" \
+        "$FEATURE_USB_LCD" "$inst_lcd" \
+        "$FEATURE_NFSD" "$inst_nfs" \
+        "$FEATURE_RSYNCD" "$inst_rsync"
+}
+
+cmd_apply() {
+    load_defaults
+
+    # Rebuild crontab & mdev state via S55nas200-daemons
+    if [ -x /etc/init.d/S55nas200-daemons ]; then
+        /etc/init.d/S55nas200-daemons reload-cron >/dev/null 2>&1 || true
+    fi
+
+    # MiniDLNA
+    if [ -x /etc/init.d/S53minidlna ]; then
+        if [ "$FEATURE_MINIDLNA" = "1" ]; then
+            /etc/init.d/S53minidlna restart >/dev/null 2>&1 || true
+        else
+            /etc/init.d/S53minidlna stop >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # USB-Serial & Character LCD
+    if [ -x /etc/init.d/S54lcd ]; then
+        if [ "$FEATURE_USB_LCD" = "1" ]; then
+            /etc/init.d/S54lcd restart >/dev/null 2>&1 || true
+        else
+            /etc/init.d/S54lcd stop >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # NFSv3
+    if [ -x /etc/init.d/S51nfsd ]; then
+        if [ "$FEATURE_NFSD" = "1" ]; then
+            /etc/init.d/S51nfsd restart >/dev/null 2>&1 || true
+        else
+            /etc/init.d/S51nfsd stop >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # Rsyncd
+    if [ -x /etc/init.d/S52rsyncd ]; then
+        if [ "$FEATURE_RSYNCD" = "1" ]; then
+            /etc/init.d/S52rsyncd restart >/dev/null 2>&1 || true
+        else
+            /etc/init.d/S52rsyncd stop >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # Create photo/audio directories lazily when enabled and /srv/ is mounted
+    if [ "$FEATURE_PHOTOS" = "1" ] && grep -q ' /srv/' /proc/mounts 2>/dev/null; then
+        mkdir -p "$PHOTOS_DIR" 2>/dev/null || true
+    fi
+    if [ "$FEATURE_AUDIO" = "1" ] && grep -q ' /srv/' /proc/mounts 2>/dev/null; then
+        mkdir -p "$AUDIO_DIR" 2>/dev/null || true
+    fi
+}
+
+cmd_status() {
+    load_defaults
+    printf '%-14s %-8s\n' "FEATURE" "ENABLED"
+    printf '%-14s %-8s\n' "telemetry" "$FEATURE_TELEMETRY"
+    printf '%-14s %-8s\n' "downloads" "$FEATURE_DOWNLOADS"
+    printf '%-14s %-8s\n' "minidlna" "$FEATURE_MINIDLNA"
+    printf '%-14s %-8s (%s)\n' "photos" "$FEATURE_PHOTOS" "$PHOTOS_DIR"
+    printf '%-14s %-8s (%s)\n' "audio" "$FEATURE_AUDIO" "$AUDIO_DIR"
+    printf '%-14s %-8s\n' "usb_lcd" "$FEATURE_USB_LCD"
+    printf '%-14s %-8s\n' "nfsd" "$FEATURE_NFSD"
+    printf '%-14s %-8s\n' "rsyncd" "$FEATURE_RSYNCD"
+}
+
+case "${1:-status}" in
+    json)   cmd_json ;;
+    apply)  cmd_apply ;;
+    status) cmd_status ;;
+    *)
+        echo "Usage: $0 {status|json|apply}" >&2
+        exit 1
+        ;;
+esac

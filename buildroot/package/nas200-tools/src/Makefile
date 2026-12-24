@@ -1,4 +1,4 @@
-BINS = nas200-ctl nas200-buttond nas200-fand nas200-mdnsd
+BINS = nas200-ctl nas200-buttond nas200-fand nas200-mdnsd nas200-stream
 
 all: $(BINS)
 
@@ -12,6 +12,9 @@ nas200-fand: nas200-fand.c
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 nas200-mdnsd: nas200-mdnsd.c
+	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
+
+nas200-stream: nas200-stream.c
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 clean:

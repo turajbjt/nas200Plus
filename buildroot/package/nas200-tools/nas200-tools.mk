@@ -18,6 +18,7 @@ define NAS200_TOOLS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/nas200-buttond $(TARGET_DIR)/usr/sbin/nas200-buttond
 	$(INSTALL) -D -m 0755 $(@D)/nas200-fand $(TARGET_DIR)/usr/sbin/nas200-fand
 	$(INSTALL) -D -m 0755 $(@D)/nas200-mdnsd $(TARGET_DIR)/usr/sbin/nas200-mdnsd
+	$(INSTALL) -D -m 0755 $(@D)/nas200-stream $(TARGET_DIR)/usr/sbin/nas200-stream
 endef
 
 $(eval $(generic-package))

@@ -119,6 +119,7 @@ python3 - "$TMPDIR/status.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is True, d
+assert d["setup_done"] is False, f"Expected setup_done=False on fresh install, got {d.get('setup_done')}"
 assert d["profile"] == "usb", f"Expected usb profile, got {d['profile']}"
 assert d["slot"] == "A", f"Expected Slot A, got {d['slot']}"
 assert d["swap_total_mb"] >= 200, f"Expected swap active, got {d['swap_total_mb']}"
@@ -171,8 +172,24 @@ curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=d
 grep -q "NAS200+ Sanitized Diagnostic Bundle" "$TMPDIR/diag.txt"
 ! grep -q "nas200-test-pw!" "$TMPDIR/diag.txt"
 
-# Verify new USB OS features: tools installed, telemetry sampling, headless download manager, MiniDLNA toggle, USB-serial probe
-ssh "${SSH_OPTS[@]}" root@127.0.0.1 "command -v curl minidlnad LCDd lsusb stty >/dev/null"
+# Verify optional features default to OFF (minimal overhead) before opting in
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 "command -v curl minidlnad LCDd lsusb stty nas200-stream >/dev/null"
+curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=telemetry&sample=1" | grep -q '"ok":false'
+[ "$(curl -s -o /dev/null -w '%{http_code}' -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/media.cgi?kind=photo&path=test.png")" = "403" ]
+
+# Opt-in to optional features via Web UI API
+curl -sf -u admin:nas200 -X POST \
+    --data-urlencode "telemetry=1" \
+    --data-urlencode "downloads=1" \
+    --data-urlencode "minidlna=1" \
+    --data-urlencode "photos=1" \
+    --data-urlencode "audio=1" \
+    --data-urlencode "usb_lcd=1" \
+    --data-urlencode "photos_dir=/srv/data/photos" \
+    --data-urlencode "audio_dir=/srv/data/music" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=features" | grep -q '"ok":true'
+
+# Verify telemetry, headless download manager, MiniDLNA, USB-serial, Photo Viewer & Audio Streamer (HTTP 206 Range!)
 curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=telemetry&sample=1" | grep -q '"samples":\['
 curl -sf -u admin:nas200 -X POST \
     --data-urlencode "cmd=add" \
@@ -189,6 +206,26 @@ ls -la /run/nas200-dl /srv/data/downloads 2>&1 >&2 || true
 cat /run/nas200-dl/* 2>&1 >&2 || true
 exit 1
 EOF
+
+# Photo Manager upload, list, and binary stream
+printf '\x89PNG\r\n\x1a\nTESTPHOTO1234567890' > "$TMPDIR/sample.png"
+curl -sf -u admin:nas200 -X POST --data-binary "@${TMPDIR}/sample.png" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=media_upload&kind=photo&dir=&name=sample.png" | grep -q '"ok":true'
+curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=media&kind=photo&dir=" | grep -q '"sample.png"'
+curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/media.cgi?kind=photo&path=sample.png" > "$TMPDIR/sample_dl.png"
+diff -u "$TMPDIR/sample.png" "$TMPDIR/sample_dl.png"
+
+# Web Audio Streamer upload, list, and HTTP 206 Partial Content byte-range seeking
+printf 'ID3AUDIOSTREAMTEST0123456789ABCDEF' > "$TMPDIR/track.mp3"
+curl -sf -u admin:nas200 -X POST --data-binary "@${TMPDIR}/track.mp3" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=media_upload&kind=audio&dir=&name=track.mp3" | grep -q '"ok":true'
+curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=media&kind=audio&dir=" | grep -q '"track.mp3"'
+curl -si -u admin:nas200 -H "Range: bytes=3-14" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/media.cgi?kind=audio&path=track.mp3" > "$TMPDIR/audio_range.http"
+grep -q "206 Partial Content" "$TMPDIR/audio_range.http"
+grep -q "audio/mpeg" "$TMPDIR/audio_range.http"
+grep -q "AUDIOSTREAMT" "$TMPDIR/audio_range.http"
+
 curl -sf -u admin:nas200 -X POST \
     --data-urlencode "cmd=save" \
     --data-urlencode "enable=1" \
@@ -206,7 +243,10 @@ curl -sf -u admin:nas200 -X POST \
 curl -sf -u admin:nas200 -X POST \
     --data-urlencode "cmd=probe_usb" \
     "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=lcd" | grep -q '"ok":true'
-echo "PASS: SSH, SCP, SFTP, root password, input filtering, diagnostics, telemetry, downloads, MiniDLNA & USB-serial verified!"
+curl -sf -u admin:nas200 -X POST --data "done=1" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=wizard_complete" | grep -q '"ok":true'
+curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=status" | grep -q '"setup_done":true'
+echo "PASS: Opt-in gating, Setup Wizard, SSH/SCP/SFTP, root pw, filtering, diag, telemetry, downloads, Photo Viewer, Audio 206 streaming, MiniDLNA & USB-serial verified!"
 
 echo "=== [Test 3/5] Testing Atomic A/B OTA Update (Slot A -> Slot B -> Auto-Confirm) ==="
 curl -sf -u admin:nas200 -X POST \
@@ -231,6 +271,7 @@ assert d["slot"] == "B", f"Expected Slot B after A/B update, got {d['slot']}"
 assert d["active_slot"] == "B", f"Expected ACTIVE_SLOT promoted to B, got {d['active_slot']}"
 assert d["pending_slot"] == "", f"Expected PENDING_SLOT cleared, got {d['pending_slot']}"
 assert d["hostname"] == "nas200-prod", f"Expected persisted hostname nas200-prod, got {d['hostname']}"
+assert d["setup_done"] is True, f"Expected setup_done=True persisted across A/B swap, got {d.get('setup_done')}"
 print("PASS: Booted Slot B, preserved config across A/B swap, and promoted ACTIVE_SLOT=B!")
 PY
 

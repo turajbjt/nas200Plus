@@ -6,7 +6,10 @@ MINIDLNA_ENABLE="0"
 MINIDLNA_NAME="NAS200+ Media"
 MINIDLNA_DIR="/srv/data/media"
 MINIDLNA_PORT="8200"
+FEATURE_MINIDLNA="0"
+[ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 [ -r /cfg/config/minidlna.conf ] && . /cfg/config/minidlna.conf
+[ "${FEATURE_MINIDLNA}" = "1" ] || MINIDLNA_ENABLE="0"
 
 PIDFILE="/run/minidlna.pid"
 GENCONF="/run/minidlna.conf"

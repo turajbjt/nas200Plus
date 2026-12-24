@@ -15,7 +15,14 @@ The NAS200+ Web UI is an ultra-lightweight, zero-framework admin dashboard serve
 2. Sign in with the default credentials:
    - **Username:** `admin`
    - **Password:** `nas200`
-3. Check the **top header bar**:
+3. **First-Time Setup Wizard:** On a fresh install, the **5-Step Setup Wizard** opens automatically to walk you through:
+   1. **Security & Access:** Changing default `nas200` SSH & Web Admin passwords (Web Admin password applies on Finish so your session isn't interrupted mid-wizard) and adding Ed25519 SSH keys.
+   2. **Network & Clock:** Setting hostname (`<name>.local`), DHCP vs Static IP, NTP server, and optional one-click **Sync Clock from Browser UTC**.
+   3. **Storage:** Inspecting internal SATA drives & mounted `/srv/*` volumes and running **Scan & Mount Drives**.
+   4. **Optional Apps:** Choosing which opt-in features to enable (everything unchecked stays OFF with zero idle overhead).
+   5. **Finish:** Reviewing your settings and finishing (or rebooting immediately if IP settings changed).
+   - You can skip the wizard anytime and re-launch it later via the **Setup Wizard** button in the top header bar.
+4. Check the **top header bar**:
    - **Slot Badge:** Green **`USB SLOT A`** or **`USB SLOT B`** means the full Tier 3 USB OS is running. Amber **`FLASH RESCUE`** means the USB OS drive was absent or failed to boot.
    - **NTP Badge:** Shows `NTP: SYNCED` (green) or `NTP: WAITING` (amber).
    - **Health Badge & Banner:** Summarizes RAID, SMART, drive temperature, and volume capacity status (`OK`, `WARN`, or `CRIT`).
@@ -91,7 +98,36 @@ Performs SHA-256 verified over-the-air updates without touching `mtd3` (RedBoot)
 
 ---
 
-### System Telemetry (Real-Time & History)
+### Optional Features & Apps (Opt-In)
+To keep RAM and CPU overhead minimal on 32 MB hardware, **all advanced features start disabled (`off`) by default**:
+
+- **Photo Manager & Viewer**, **Web Audio Streamer**, **Download Manager**, **MiniDLNA Streaming**, **System Telemetry**, **USB Serial & LCD**, **NFSv3 Server**, and **Rsync Daemon**.
+- Each item shows a live status badge (`on`, `off`, or `not in build` if omitted at compile time via `make usb MINIMAL=1` / `WITH_*=0`).
+- You can also configure custom root directories (must be under `/srv/`) for **Photos** (`/srv/data/photos`) and **Music / Audio** (`/srv/data/music`).
+- Click **Save & Apply Features** to persist settings to `/cfg/config/features.conf`; enabled cards appear immediately and disabled services/cron samplers are stopped cleanly.
+
+---
+
+### Photo Manager & Viewer *(Opt-In)*
+Zero-transcoding web photo gallery backed by `nas200-stream`:
+
+- Browse subfolders using breadcrumb buttons, create new folders (**New Folder**), and upload one or more images (**Upload Photo(s)** — streamed directly to SATA, never 32 MB RAM `/tmp`).
+- Supported raster formats: `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.bmp` (SVG/HTML files are intentionally blocked to prevent XSS).
+- Thumbnails use native lazy loading (`loading="lazy"`) so large folders load smoothly on the 486.
+- Click any photo to open the native lightbox viewer with **Prev / Next**, **Download**, **Delete** (with confirmation), click-outside dismiss, and `Esc` to close.
+
+---
+
+### Web Audio Streamer *(Opt-In)*
+Zero-transcoding browser music player backed by `nas200-stream` with **HTTP `206 Partial Content`** byte-range support (enabling instant track seeking/scrubbing):
+
+- Browse artist/album folders under `/srv/data/music`, create folders, and upload audio files directly to SATA.
+- Supported formats: `.mp3`, `.ogg`, `.oga`, `.flac`, `.wav`, `.m4a`, `.aac`, `.opus`.
+- Click any track to stream immediately in the native HTML5 `<audio>` player, or use **Play Folder**, **Prev / Next**, **Shuffle**, and **Loop** controls.
+
+---
+
+### System Telemetry (Real-Time & History) *(Opt-In)*
 Displays three client-side inline SVG charts sourced from a lightweight 120-sample ring buffer (`/run/nas200-telemetry.csv`, sampled every minute via `crond`):
 
 - **CPU Load (%)**

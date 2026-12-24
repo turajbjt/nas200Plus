@@ -38,6 +38,38 @@ get_qs() {
     printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1 | tr -cd 'A-Za-z0-9_-'
 }
 
+get_qs_decoded() {
+    raw="$(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)"
+    urldecode "$raw"
+}
+
+load_features() {
+    FEATURE_TELEMETRY="0"
+    FEATURE_DOWNLOADS="0"
+    FEATURE_MINIDLNA="0"
+    FEATURE_PHOTOS="0"
+    FEATURE_AUDIO="0"
+    FEATURE_USB_LCD="0"
+    FEATURE_NFSD="0"
+    FEATURE_RSYNCD="0"
+    PHOTOS_DIR="/srv/data/photos"
+    AUDIO_DIR="/srv/data/music"
+    [ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
+}
+
+is_valid_srv_dir() {
+    d="$1"
+    case "$d" in
+        /srv/*)
+            case "$d" in
+                *..*|*[!A-Za-z0-9/_.-]*) return 1 ;;
+                *) return 0 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 read_post() {
     clen="${CONTENT_LENGTH:-0}"
     case "$clen" in
@@ -227,11 +259,15 @@ case "$ACTION" in
 
         USB_HW_JSON="$(nas200-usb-hook json 2>/dev/null || echo '{"usb":[],"serial":[]}')"
         DL_JSON="$(nas200-dl json 2>/dev/null || echo '[]')"
+        FEAT_JSON="$(nas200-features json 2>/dev/null || echo '{}')"
+        SETUP_DONE="false"
+        [ -f /cfg/config/setup.done ] && SETUP_DONE="true"
 
-        printf '{"ok":true,"version":"%s","profile":"%s","slot":"%s","kernel":"%s","hostname":"%s","ip":"%s","mac":"%s","uptime":"%s","utc_time":"%s","mem_used_mb":%d,"mem_total_mb":%d,"swap_used_mb":%d,"swap_total_mb":%d,"fan":"%s","active_slot":"%s","pending_slot":"%s","slot_a_ver":"%s","slot_b_ver":"%s","health":{"level":"%s","message":"%s"},"ntp":{"state":"%s","message":"%s"},"alerts":{"email":"%s","smtp":"%s","from":"%s"},"md_detail":"%s","minidlna":{"installed":%s,"enabled":"%s","status":"%s","name":"%s","dir":"%s","port":"%s"},"lcd":{"lcdproc":%s,"mode":"%s","status":"%s","dev":"%s","baud":"%s","driver":"%s","size":"%s"},"usb_hw":%s,"downloads":%s,"net":{"mode":"%s","hostname":"%s","ipaddr":"%s","netmask":"%s","gateway":"%s","dns":"%s","ntp":"%s"},"ssh":{"password_auth":"%s","keys":"%s"},"storage":%s}\n' \
+        printf '{"ok":true,"version":"%s","profile":"%s","slot":"%s","setup_done":%s,"kernel":"%s","hostname":"%s","ip":"%s","mac":"%s","uptime":"%s","utc_time":"%s","mem_used_mb":%d,"mem_total_mb":%d,"swap_used_mb":%d,"swap_total_mb":%d,"fan":"%s","active_slot":"%s","pending_slot":"%s","slot_a_ver":"%s","slot_b_ver":"%s","health":{"level":"%s","message":"%s"},"ntp":{"state":"%s","message":"%s"},"alerts":{"email":"%s","smtp":"%s","from":"%s"},"md_detail":"%s","features":%s,"minidlna":{"installed":%s,"enabled":"%s","status":"%s","name":"%s","dir":"%s","port":"%s"},"lcd":{"lcdproc":%s,"mode":"%s","status":"%s","dev":"%s","baud":"%s","driver":"%s","size":"%s"},"usb_hw":%s,"downloads":%s,"net":{"mode":"%s","hostname":"%s","ipaddr":"%s","netmask":"%s","gateway":"%s","dns":"%s","ntp":"%s"},"ssh":{"password_auth":"%s","keys":"%s"},"storage":%s}\n' \
             "$(json_esc "$NAS200_VERSION")" \
             "$(json_esc "$NAS200_PROFILE")" \
             "$(json_esc "$BOOTED_SLOT")" \
+            "$SETUP_DONE" \
             "$(json_esc "$(uname -r)")" \
             "$(json_esc "$(hostname)")" \
             "$(json_esc "${CUR_IP:-none}")" \
@@ -252,6 +288,7 @@ case "$ACTION" in
             "$(json_esc "$ALERT_SMTP")" \
             "$(json_esc "$ALERT_FROM")" \
             "$(json_esc "$MD_DETAIL")" \
+            "$FEAT_JSON" \
             "$MINIDLNA_INST" "$(json_esc "$MINIDLNA_ENABLE")" "$(json_esc "$MINIDLNA_ST")" "$(json_esc "$MINIDLNA_NAME")" "$(json_esc "$MINIDLNA_DIR")" "$(json_esc "$MINIDLNA_PORT")" \
             "$LCDPROC_INST" "$(json_esc "$LCD_MODE")" "$(json_esc "$LCD_ST")" "$(json_esc "$LCD_DEV")" "$(json_esc "$LCD_BAUD")" "$(json_esc "$LCD_DRIVER")" "$(json_esc "$LCD_SIZE")" \
             "$USB_HW_JSON" \
@@ -268,7 +305,70 @@ case "$ACTION" in
             "$STORAGE_JSON"
         ;;
 
+    wizard_complete)
+        read_post
+        remount_cfg rw
+        mkdir -p /cfg/config
+        date -u '+%Y-%m-%dT%H:%M:%SZ' > /cfg/config/setup.done
+        sync
+        remount_cfg ro
+        printf '{"ok":true,"message":"Initial setup marked complete."}\n'
+        ;;
+
+    features)
+        read_post
+        flag_val() {
+            v="$(get_form "$1")"
+            [ "$v" = "1" ] || [ "$v" = "on" ] && echo "1" || echo "0"
+        }
+        f_tel="$(flag_val telemetry)"
+        f_dl="$(flag_val downloads)"
+        f_dlna="$(flag_val minidlna)"
+        f_ph="$(flag_val photos)"
+        f_au="$(flag_val audio)"
+        f_lcd="$(flag_val usb_lcd)"
+        f_nfs="$(flag_val nfsd)"
+        f_rs="$(flag_val rsyncd)"
+        pdir="$(get_form photos_dir)"
+        adir="$(get_form audio_dir)"
+        [ -n "$pdir" ] || pdir="/srv/data/photos"
+        [ -n "$adir" ] || adir="/srv/data/music"
+
+        if ! is_valid_srv_dir "$pdir"; then
+            printf '{"ok":false,"message":"Photos directory must be a valid path under /srv/."}\n'
+            exit 0
+        fi
+        if ! is_valid_srv_dir "$adir"; then
+            printf '{"ok":false,"message":"Audio directory must be a valid path under /srv/."}\n'
+            exit 0
+        fi
+
+        remount_cfg rw
+        mkdir -p /cfg/config
+        cat > /cfg/config/features.conf <<EOF
+FEATURE_TELEMETRY=${f_tel}
+FEATURE_DOWNLOADS=${f_dl}
+FEATURE_MINIDLNA=${f_dlna}
+FEATURE_PHOTOS=${f_ph}
+FEATURE_AUDIO=${f_au}
+FEATURE_USB_LCD=${f_lcd}
+FEATURE_NFSD=${f_nfs}
+FEATURE_RSYNCD=${f_rs}
+PHOTOS_DIR=${pdir}
+AUDIO_DIR=${adir}
+EOF
+        sync
+        remount_cfg ro
+        nas200-features apply >/dev/null 2>&1 || true
+        printf '{"ok":true,"message":"Optional features updated and applied."}\n'
+        ;;
+
     telemetry)
+        load_features
+        if [ "$FEATURE_TELEMETRY" != "1" ]; then
+            printf '{"ok":false,"message":"System Telemetry is disabled. Enable it under Optional Features."}\n'
+            exit 0
+        fi
         if [ "$(get_qs sample)" = "1" ]; then
             nas200-telemetry sample >/dev/null 2>&1 || true
         fi
@@ -277,6 +377,11 @@ case "$ACTION" in
         ;;
 
     downloads)
+        load_features
+        if [ "$FEATURE_DOWNLOADS" != "1" ]; then
+            printf '{"ok":false,"message":"Download Manager is disabled. Enable it under Optional Features."}\n'
+            exit 0
+        fi
         if [ "${REQUEST_METHOD:-GET}" = "GET" ]; then
             JOBS="$(nas200-dl json 2>/dev/null || echo '[]')"
             printf '{"ok":true,"jobs":%s}\n' "$JOBS"
@@ -321,6 +426,11 @@ case "$ACTION" in
         ;;
 
     minidlna)
+        load_features
+        if [ "$FEATURE_MINIDLNA" != "1" ]; then
+            printf '{"ok":false,"message":"MiniDLNA is disabled. Enable it under Optional Features."}\n'
+            exit 0
+        fi
         read_post
         cmd="$(get_form cmd)"
         case "$cmd" in
@@ -337,20 +447,10 @@ case "$ACTION" in
                         exit 0
                         ;;
                 esac
-                case "$mdir" in
-                    /srv/*)
-                        case "$mdir" in
-                            *..*|*[!A-Za-z0-9/_.-]*)
-                                printf '{"ok":false,"message":"Invalid MiniDLNA media directory."}\n'
-                                exit 0
-                                ;;
-                        esac
-                        ;;
-                    *)
-                        printf '{"ok":false,"message":"Media directory must be under /srv/."}\n'
-                        exit 0
-                        ;;
-                esac
+                if ! is_valid_srv_dir "$mdir"; then
+                    printf '{"ok":false,"message":"Media directory must be a valid path under /srv/."}\n'
+                    exit 0
+                fi
                 remount_cfg rw
                 mkdir -p /cfg/config
                 cat > /cfg/config/minidlna.conf <<EOF
@@ -383,6 +483,11 @@ EOF
         ;;
 
     lcd)
+        load_features
+        if [ "$FEATURE_USB_LCD" != "1" ]; then
+            printf '{"ok":false,"message":"USB Hardware & LCD is disabled. Enable it under Optional Features."}\n'
+            exit 0
+        fi
         read_post
         cmd="$(get_form cmd)"
         case "$cmd" in
@@ -428,6 +533,94 @@ EOF
                 printf '{"ok":false,"message":"Unknown LCD command"}\n'
                 ;;
         esac
+        ;;
+
+    media)
+        load_features
+        if [ "${REQUEST_METHOD:-GET}" = "GET" ]; then
+            kind="$(get_qs kind)"
+            subdir="$(get_qs_decoded dir)"
+            if [ "$kind" = "photo" ] && [ "$FEATURE_PHOTOS" != "1" ]; then
+                printf '{"ok":false,"message":"Web Photo Viewer is disabled. Enable it under Optional Features."}\n'
+                exit 0
+            fi
+            if [ "$kind" = "audio" ] && [ "$FEATURE_AUDIO" != "1" ]; then
+                printf '{"ok":false,"message":"Web Audio Streamer is disabled. Enable it under Optional Features."}\n'
+                exit 0
+            fi
+            case "$kind" in
+                photo|audio)
+                    nas200-media list "$kind" "$subdir" 2>/dev/null || printf '{"ok":false,"message":"Failed to list media directory."}\n'
+                    ;;
+                *)
+                    printf '{"ok":false,"message":"Invalid media kind."}\n'
+                    ;;
+            esac
+            exit 0
+        fi
+        read_post
+        kind="$(get_form kind)"
+        cmd="$(get_form cmd)"
+        if [ "$kind" = "photo" ] && [ "$FEATURE_PHOTOS" != "1" ]; then
+            printf '{"ok":false,"message":"Web Photo Viewer is disabled."}\n'
+            exit 0
+        fi
+        if [ "$kind" = "audio" ] && [ "$FEATURE_AUDIO" != "1" ]; then
+            printf '{"ok":false,"message":"Web Audio Streamer is disabled."}\n'
+            exit 0
+        fi
+        case "$cmd" in
+            mkdir)
+                subdir="$(get_form dir)"
+                name="$(get_form name)"
+                if out="$(nas200-media mkdir "$kind" "$subdir" "$name" 2>&1)"; then
+                    printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
+                else
+                    printf '{"ok":false,"message":"%s"}\n' "$(json_esc "$out")"
+                fi
+                ;;
+            delete)
+                rel="$(get_form path)"
+                if out="$(nas200-media delete "$kind" "$rel" 2>&1)"; then
+                    printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
+                else
+                    printf '{"ok":false,"message":"%s"}\n' "$(json_esc "$out")"
+                fi
+                ;;
+            *)
+                printf '{"ok":false,"message":"Unknown media command"}\n'
+                ;;
+        esac
+        ;;
+
+    media_upload)
+        load_features
+        kind="$(get_qs kind)"
+        subdir="$(get_qs_decoded dir)"
+        fname="$(get_qs_decoded name)"
+        if [ "$kind" = "photo" ] && [ "$FEATURE_PHOTOS" != "1" ]; then
+            cat >/dev/null
+            printf '{"ok":false,"message":"Web Photo Viewer is disabled."}\n'
+            exit 0
+        fi
+        if [ "$kind" = "audio" ] && [ "$FEATURE_AUDIO" != "1" ]; then
+            cat >/dev/null
+            printf '{"ok":false,"message":"Web Audio Streamer is disabled."}\n'
+            exit 0
+        fi
+        case "$kind" in
+            photo|audio) ;;
+            *)
+                cat >/dev/null
+                printf '{"ok":false,"message":"Invalid media kind."}\n'
+                exit 0
+                ;;
+        esac
+        if out="$(nas200-media upload "$kind" "$subdir" "$fname" 2>&1)"; then
+            printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
+        else
+            printf '{"ok":false,"message":"%s"}\n' "$(json_esc "$out")"
+        fi
         ;;
 
     logs)

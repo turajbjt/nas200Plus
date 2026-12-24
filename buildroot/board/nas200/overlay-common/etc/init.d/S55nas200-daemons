@@ -4,14 +4,19 @@
 MDNS_ENABLE="1"
 HEALTH_CHECK_ENABLE="1"
 NTP_ENABLE="1"
+FEATURE_TELEMETRY="0"
+FEATURE_USB_LCD="0"
 [ -r /cfg/config/network.conf ] && . /cfg/config/network.conf
 [ -r /cfg/config/hardware.conf ] && . /cfg/config/hardware.conf
 [ -r /cfg/config/health.conf ] && . /cfg/config/health.conf
+[ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 
 rebuild_crontab() {
     mkdir -p /var/spool/cron/crontabs
     : > /var/spool/cron/crontabs/root
-    echo "* * * * * /usr/sbin/nas200-telemetry sample" >> /var/spool/cron/crontabs/root
+    if [ "${FEATURE_TELEMETRY}" = "1" ]; then
+        echo "* * * * * /usr/sbin/nas200-telemetry sample" >> /var/spool/cron/crontabs/root
+    fi
     if [ "${HEALTH_CHECK_ENABLE}" = "1" ]; then
         echo "*/15 * * * * /usr/sbin/nas200-health" >> /var/spool/cron/crontabs/root
     fi
@@ -39,17 +44,28 @@ case "${1:-}" in
         rebuild_crontab
         crond -c /var/spool/cron/crontabs 2>/dev/null || true
 
-        # Start mdev daemon for USB-serial hotplug expansion hooks
-        if ! pidof mdev >/dev/null 2>&1; then
+        # Start mdev hotplug daemon only when USB hardware expansion is opted in
+        if [ "${FEATURE_USB_LCD}" = "1" ] && ! pidof mdev >/dev/null 2>&1; then
             mdev -d 2>/dev/null || true
         fi
 
-        if [ -x /usr/sbin/nas200-telemetry ]; then
+        if [ "${FEATURE_TELEMETRY}" = "1" ] && [ -x /usr/sbin/nas200-telemetry ]; then
             /usr/sbin/nas200-telemetry sample >/dev/null 2>&1 || true
         fi
 
         if [ "${HEALTH_CHECK_ENABLE}" = "1" ] && [ -x /usr/sbin/nas200-health ]; then
             (/usr/sbin/nas200-health >/dev/null 2>&1 &)
+        fi
+        ;;
+    reload-cron)
+        rebuild_crontab
+        if [ "${FEATURE_USB_LCD}" = "1" ] && ! pidof mdev >/dev/null 2>&1; then
+            mdev -d 2>/dev/null || true
+        elif [ "${FEATURE_USB_LCD}" != "1" ]; then
+            killall mdev 2>/dev/null || true
+        fi
+        if [ "${FEATURE_TELEMETRY}" = "1" ] && [ -x /usr/sbin/nas200-telemetry ]; then
+            /usr/sbin/nas200-telemetry sample >/dev/null 2>&1 || true
         fi
         ;;
     stop)

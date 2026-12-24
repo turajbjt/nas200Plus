@@ -3,7 +3,10 @@
 
 RSYNCD_ENABLE="0"
 RSYNCD_PORT="873"
+FEATURE_RSYNCD="0"
+[ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 [ -r /cfg/config/services.conf ] && . /cfg/config/services.conf
+[ "${FEATURE_RSYNCD}" = "1" ] && RSYNCD_ENABLE="1"
 PIDFILE="/run/rsyncd.pid"
 
 case "${1:-}" in

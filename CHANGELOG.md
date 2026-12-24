@@ -4,6 +4,30 @@ All notable changes to **NAS200+** are documented in this file. The current rele
 
 ---
 
+## [0.5.0] (Beta) — 2026-12-24
+
+### Added
+- **5-Step First-Time Setup Wizard**:
+  - Native accessible `<dialog>` wizard in the Web UI that automatically opens on fresh installs (until `/cfg/config/setup.done` is written via `action=wizard_complete`) and can be re-opened anytime via the header **Setup Wizard** button.
+  - Guides new users step-by-step through **1. Security & Access** (root SSH password, SSH Ed25519 keys, deferred Web Admin password change applied on Finish so mid-wizard auth isn't interrupted), **2. Network & Clock** (hostname, DHCP/Static IP, NTP, one-click Browser UTC sync), **3. Storage & SATA Drives** (live drive/mount inspection + Scan & Mount), **4. Optional Apps & Features** (all opt-in, OFF by default), and **5. Review & Finish** (with optional Reboot).
+
+---
+
+## [0.4.0] (Beta) — 2026-12-24
+
+### Added
+- **Unified Runtime & Build-Time Opt-In Architecture**:
+  - Added `nas200-features` (`/cfg/config/features.conf`) and an **Optional Features & Apps** panel in the Web UI. All advanced features (`photos`, `audio`, `downloads`, `minidlna`, `telemetry`, `usb_lcd`, `nfsd`, `rsyncd`) now default to **OFF** (`0`) on boot so idle RAM/CPU usage stays minimal until explicitly enabled.
+  - Added build-time `Makefile` feature toggles (`MINIMAL=1` or individual `WITH_DOWNLOADS=0`, `WITH_MINIDLNA=0`, `WITH_LCDPROC=0`, `WITH_NFSD=0`, `WITH_MONITORING=0`) to omit unused packages from the USB SquashFS image altogether.
+- **Web Photo Manager & Viewer (`FEATURE_PHOTOS`)**:
+  - Folder browsing with breadcrumbs, subfolder creation, multi-file photo uploads streamed directly to SATA (`/srv/data/photos`), lazy-loaded thumbnail grid, native `<dialog>` lightbox modal with Prev/Next/Download/Delete, and strict raster-only extension allowlisting (blocking `.svg`/HTML XSS).
+- **Web Audio Streamer (`FEATURE_AUDIO`)**:
+  - Folder browsing, uploads, and native HTML5 `<audio>` streaming directly from SATA (`/srv/data/music`) for MP3, OGG, FLAC, WAV, M4A, AAC, and Opus with Play Folder, Prev/Next, Shuffle, Loop, and full seek/scrub support.
+- **High-Efficiency C Media Streamer (`nas200-stream`) + `media.cgi`**:
+  - Zero-dependency C helper in `nas200-tools` with fixed 32 KiB streaming buffer, `realpath()` containment (blocking `../` traversal and symlink escapes), and HTTP **`206 Partial Content`** byte-range support.
+
+---
+
 ## [0.3.0] (Beta) — 2026-12-24
 
 ### Added

@@ -6,7 +6,10 @@ LCD_DEV="/dev/ttyUSB0"
 LCD_BAUD="9600"
 LCD_DRIVER="hd44780"
 LCD_SIZE="16x2"
+FEATURE_USB_LCD="0"
+[ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 [ -r /cfg/config/lcd.conf ] && . /cfg/config/lcd.conf
+[ "${FEATURE_USB_LCD}" = "1" ] || LCD_MODE="off"
 
 PID_LCDD="/run/lcdd.pid"
 PID_PUSH="/run/nas200-lcdd.pid"

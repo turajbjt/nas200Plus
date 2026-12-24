@@ -116,6 +116,20 @@ date -u -s "2026-12-24 18:00:00"
 hwclock -w -u
 ```
 
+### Optional Features & Web Media: `nas200-features` & `nas200-media`
+All advanced features default to **OFF** (`0`) in `/cfg/config/features.conf` for minimal idle overhead:
+
+```bash
+nas200-features status       # Show enabled/disabled status of all optional features
+nas200-features json         # Machine-readable enabled + build-installed status
+nas200-features apply        # Apply /cfg/config/features.conf (starts/stops services & cron)
+
+# Inspect or manage Web Photo Viewer & Audio Streamer libraries
+nas200-media list photo ""   # List root photo folder as JSON
+nas200-media list audio "Jazz"
+nas200-media mkdir photo "" "Vacation2026"
+```
+
 ### Headless Download Manager: `nas200-dl`
 ```bash
 # Start background overnight download into /srv/data/downloads/

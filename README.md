@@ -30,7 +30,9 @@ All legacy 2006–2008 bloat and insecure daemons (Samba 3.0, bftpd, TwonkyMedia
   * **Zero-dependency C hardware daemons (`nas200-tools`):** `nas200-ctl`, `nas200-buttond`, `nas200-fand` (smart fan & disk LEDs), and `nas200-mdnsd` (`<hostname>.local` mDNS responder).
   * **Reliable NTP & Health Monitoring:** Boot-order NTP step-sync with DHCP option 42, build-epoch floor, Seiko RTC writeback, 15-min cron watchdog, periodic RAID/SMART/temperature/capacity health monitor with optional LAN SMTP alerts, and hardened `sysctl.conf` tuning.
   * **Zero-framework HTTP Web UI** (BusyBox `httpd`, RFC1918 private-LAN IP ACL, Basic Auth, strict server-side input validation, DOM-safe rendering) for system/RAM/swap/slot status, SMART/RAID detail & scrub/spindown, network & SSH key/password management, manual UTC clock & NTP sync, SMTP health alerts, live logs & sanitized diagnostic bundle downloads, and SHA-256 verified OTA uploads.
-* **Optional Tier 3 USB OS Services (Zero Idle RAM When Disabled):**
+* **Optional Tier 3 USB OS Features (All Runtime Opt-In — OFF by Default, plus Build-Time `MINIMAL=1` / `WITH_*=0`):**
+  * **Photo Manager & Viewer (`nas200-media` + `nas200-stream`):** Browse `/srv/data/photos`, create folders, upload/delete photos, lazy-loaded thumbnails, and native `<dialog>` lightbox modal (zero server-side transcoding).
+  * **Web Audio Streamer (`nas200-stream`):** Browse `/srv/data/music` and stream MP3/OGG/FLAC/WAV/M4A/Opus directly in your browser with HTML5 `<audio>` seeking (`HTTP 206 Partial Content`), playlist auto-advance, shuffle, and loop.
   * **Headless Download Manager (`nas200-dl`):** Web-UI-invoked overnight background downloader (`curl` + `mbedTLS` + CA certs, resume-capable, optional rate limit) streaming directly to `/srv/data/downloads`.
   * **Lightweight Media Streaming (`MiniDLNA` / ReadyMedia):** Opt-in UPnP-AV/DLNA server on port `8200` (zero transcoding; SQLite cache stored on SATA `/srv/data/.minidlna`, rescan triggered from Web UI).
   * **Real-Time & Historical Telemetry (`nas200-telemetry`):** Zero-bloat 120-sample CSV ring buffer (CPU, RAM, Swap, `eth0` RX/TX KB/s) rendered via pure client-side inline SVG charts with optional live 5s polling.
@@ -87,8 +89,12 @@ All legacy 2006–2008 bloat and insecure daemons (Samba 3.0, bftpd, TwonkyMedia
 make docker
 
 # Build both Flash Rescue (.bin + flash OTA) and Tier 3 USB A/B OS (.img + USB OTA)
-# Default version is read from VERSION (currently 0.3.0)
+# Default version is read from VERSION (currently 0.5.0)
 make all
+
+# Optional: build a lean USB OS omitting heavy optional packages at compile time
+# make usb MINIMAL=1
+# make usb WITH_MINIDLNA=0 WITH_LCDPROC=0 WITH_NFSD=0
 ```
 *(First cold build compiles the `i486-musl` toolchain and Linux 6.12 LTS kernel; subsequent builds reuse `dl/` and `.ccache/` and finish in seconds to a few minutes.)*
 
@@ -126,7 +132,7 @@ sudo dd if=out/release/nas200-usb-disk-v0.3.0.img of=/dev/sdX bs=4M status=progr
 * The NAS200 obtains an IP via DHCP (falling back to `192.168.1.200/24` if DHCP is unavailable) and automatically uses its unique factory MAC address read from `mtd3`.
 
 ### 3. First Login & Hardening
-* **Web UI:** `http://<nas-ip>/` — default login: **`admin` / `nas200`**
+* **Web UI:** `http://<nas-ip>/` (or `http://nas200.local/`) — default login: **`admin` / `nas200`**. On first boot, the built-in **5-Step Setup Wizard** opens automatically to guide you through passwords/SSH keys, network & clock, storage, and opt-in features.
 * **SSH / SFTP:** `ssh root@<nas-ip>` — default password: **`nas200`**
 * Immediately open the **SSH / SFTP Access** panel in the Web UI (or edit `/cfg`) to:
   1. Add your Ed25519 public key(s)

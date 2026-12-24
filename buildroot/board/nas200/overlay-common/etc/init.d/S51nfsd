@@ -3,7 +3,10 @@
 
 NFS_ENABLE="0"
 NFS_THREADS="2"
+FEATURE_NFSD="0"
+[ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 [ -r /cfg/config/services.conf ] && . /cfg/config/services.conf
+[ "${FEATURE_NFSD}" = "1" ] && NFS_ENABLE="1"
 
 case "${1:-}" in
     start)

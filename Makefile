@@ -1,8 +1,24 @@
-VERSION ?= $(shell cat VERSION 2>/dev/null || echo 0.3.0)
+VERSION ?= $(shell cat VERSION 2>/dev/null || echo 0.4.0)
 IMAGE   := nas200-builder
 UID     := $(shell id -u)
 GID     := $(shell id -g)
 WORKDIR := $(CURDIR)
+
+# Optional compile-time USB OS packages (all runtime opt-in; set MINIMAL=1 or individual WITH_*=0 to omit from image)
+MINIMAL         ?= 0
+ifeq ($(MINIMAL),1)
+WITH_DOWNLOADS  ?= 0
+WITH_MINIDLNA   ?= 0
+WITH_LCDPROC    ?= 0
+WITH_NFSD       ?= 0
+WITH_MONITORING ?= 0
+else
+WITH_DOWNLOADS  ?= 1
+WITH_MINIDLNA   ?= 1
+WITH_LCDPROC    ?= 1
+WITH_NFSD       ?= 1
+WITH_MONITORING ?= 1
+endif
 
 DOCKER_RUN := docker run --rm \
 	-v "$(WORKDIR):/work" \
@@ -20,6 +36,8 @@ help:
 	@echo "NAS200+ Build Targets:"
 	@echo "  make docker          Build pinned Buildroot 2026.02 LTS Docker builder"
 	@echo "  make all             Build Flash Rescue (.bin + OTA) and USB A/B OS (.img + OTA)"
+	@echo "  make usb MINIMAL=1   Build minimal USB OS (omits MiniDLNA, LCDproc, curl, NFSv3, htop/iperf3)"
+	@echo "  make usb WITH_MINIDLNA=0 WITH_LCDPROC=0  Customize compiled-in optional packages"
 	@echo "  make flash           Build Linux 6.12 LTS kernel + Flash Rescue images"
 	@echo "  make usb             Build Tier 3 USB Production OS disk image + A/B OTA bundle"
 	@echo "  make rebuild-kernel  Force clean Linux kernel rebuild after editing linux.config"
@@ -68,6 +86,18 @@ $(OUT_USB)/.config: buildroot/configs/nas200_usb_defconfig buildroot/board/nas20
 		O=/work/$(OUT_USB) \
 		BR2_EXTERNAL=/work/buildroot \
 		nas200_usb_defconfig
+	@if [ "$(WITH_DOWNLOADS)" = "0" ] || [ "$(WITH_MINIDLNA)" = "0" ] || [ "$(WITH_LCDPROC)" = "0" ] || [ "$(WITH_NFSD)" = "0" ] || [ "$(WITH_MONITORING)" = "0" ]; then \
+		$(DOCKER_RUN) sh -eu -c ' \
+			CFG="/work/$(OUT_USB)/.config"; \
+			U="/opt/buildroot/utils/config --file $$CFG"; \
+			if [ "$(WITH_DOWNLOADS)" = "0" ]; then $$U --disable BR2_PACKAGE_LIBCURL --disable BR2_PACKAGE_LIBCURL_CURL --disable BR2_PACKAGE_MBEDTLS --disable BR2_PACKAGE_CA_CERTIFICATES; fi; \
+			if [ "$(WITH_MINIDLNA)" = "0" ]; then $$U --disable BR2_PACKAGE_MINIDLNA --disable BR2_PACKAGE_FFMPEG --disable BR2_PACKAGE_SQLITE --disable BR2_PACKAGE_FLAC --disable BR2_PACKAGE_LIBVORBIS --disable BR2_PACKAGE_LIBOGG --disable BR2_PACKAGE_LIBID3TAG --disable BR2_PACKAGE_LIBEXIF --disable BR2_PACKAGE_JPEG; fi; \
+			if [ "$(WITH_LCDPROC)" = "0" ]; then $$U --disable BR2_PACKAGE_LCDPROC --disable BR2_PACKAGE_FREETYPE; fi; \
+			if [ "$(WITH_NFSD)" = "0" ]; then $$U --disable BR2_PACKAGE_NFS_UTILS --disable BR2_PACKAGE_RPCBIND; fi; \
+			if [ "$(WITH_MONITORING)" = "0" ]; then $$U --disable BR2_PACKAGE_HTOP --disable BR2_PACKAGE_IFTOP --disable BR2_PACKAGE_NCDU --disable BR2_PACKAGE_IPERF3; fi; \
+			make -C /opt/buildroot O=/work/$(OUT_USB) BR2_EXTERNAL=/work/buildroot olddefconfig; \
+		'; \
+	fi
 
 usb: $(OUT_USB)/.config
 	$(DOCKER_RUN) make -C /opt/buildroot \

@@ -12,6 +12,7 @@
   <div class="head-row">
     <h1>NAS200+ <span id="badge" class="badge">...</span></h1>
     <div class="pills">
+      <button type="button" class="secondary sm" onclick="openWizard(true)">Setup Wizard</button>
       <span id="ntp-badge" class="badge">NTP: ...</span>
       <span id="health-badge" class="badge">Health: ...</span>
     </div>
@@ -138,6 +139,67 @@
   </section>
 
   <section class="card span-all">
+    <h2>Optional Features &amp; Apps (Opt-In)</h2>
+    <p class="muted">All advanced features are <strong>disabled by default</strong> to keep idle RAM/CPU overhead minimal on 32 MB hardware. Enable only what you need (and omit heavy packages at build time via <code>make usb MINIMAL=1</code>).</p>
+    <form id="feat-form" onsubmit="saveFeatures(event)">
+      <div class="feat-grid">
+        <label class="feat-item"><span><input type="checkbox" name="photos" id="ft-photos"> Photo Manager &amp; Viewer</span><span id="fb-photos" class="badge">off</span></label>
+        <label class="feat-item"><span><input type="checkbox" name="audio" id="ft-audio"> Web Audio Streamer</span><span id="fb-audio" class="badge">off</span></label>
+        <label class="feat-item"><span><input type="checkbox" name="downloads" id="ft-downloads"> Download Manager</span><span id="fb-downloads" class="badge">off</span></label>
+        <label class="feat-item"><span><input type="checkbox" name="minidlna" id="ft-minidlna"> MiniDLNA Streaming</span><span id="fb-minidlna" class="badge">off</span></label>
+        <label class="feat-item"><span><input type="checkbox" name="telemetry" id="ft-telemetry"> System Telemetry</span><span id="fb-telemetry" class="badge">off</span></label>
+        <label class="feat-item"><span><input type="checkbox" name="usb_lcd" id="ft-usb_lcd"> USB Serial &amp; LCD</span><span id="fb-usb_lcd" class="badge">off</span></label>
+        <label class="feat-item"><span><input type="checkbox" name="nfsd" id="ft-nfsd"> NFSv3 Server</span><span id="fb-nfsd" class="badge">off</span></label>
+        <label class="feat-item"><span><input type="checkbox" name="rsyncd" id="ft-rsyncd"> Rsync Daemon</span><span id="fb-rsyncd" class="badge">off</span></label>
+      </div>
+      <div class="row">
+        <label>Photos Root Directory <input name="photos_dir" id="ft-pdir" value="/srv/data/photos"></label>
+        <label>Music / Audio Root Directory <input name="audio_dir" id="ft-adir" value="/srv/data/music"></label>
+      </div>
+      <div class="actions">
+        <button type="submit">Save &amp; Apply Features</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="card-photos" class="card span-all" hidden>
+    <h2>Photo Manager &amp; Viewer</h2>
+    <div id="photo-crumb" class="crumb"></div>
+    <div class="actions">
+      <button type="button" class="secondary" onclick="loadMedia('photo', photoDir)">Refresh</button>
+      <button type="button" class="secondary" onclick="mkdirMedia('photo')">New Folder</button>
+      <input type="file" id="photo-upload" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp" multiple style="max-width:260px;margin:0">
+      <button type="button" onclick="uploadMedia('photo')">Upload Photo(s)</button>
+    </div>
+    <div id="photo-dirs" class="actions"></div>
+    <div id="photo-grid" class="photo-grid"></div>
+  </section>
+
+  <section id="card-audio" class="card span-all" hidden>
+    <h2>Web Audio Streamer</h2>
+    <div id="audio-crumb" class="crumb"></div>
+    <div class="audio-bar">
+      <div id="audio-now" class="muted">Select a track below to stream directly from SATA storage (HTTP Range seeking supported).</div>
+      <audio id="audio-player" controls preload="metadata"></audio>
+      <div class="actions" style="margin:0">
+        <button type="button" class="secondary sm" onclick="audioStep(-1)">Prev</button>
+        <button type="button" class="secondary sm" onclick="audioStep(1)">Next</button>
+        <button type="button" class="secondary sm" onclick="playAllAudio()">Play Folder</button>
+        <label class="inline" style="margin:0"><input type="checkbox" id="audio-shuffle"> Shuffle</label>
+        <label class="inline" style="margin:0"><input type="checkbox" id="audio-loop"> Loop</label>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="button" class="secondary" onclick="loadMedia('audio', audioDir)">Refresh</button>
+      <button type="button" class="secondary" onclick="mkdirMedia('audio')">New Folder</button>
+      <input type="file" id="audio-upload" accept="audio/*" multiple style="max-width:260px;margin:0">
+      <button type="button" onclick="uploadMedia('audio')">Upload Audio</button>
+    </div>
+    <div id="audio-dirs" class="actions"></div>
+    <div id="audio-list" class="mt"></div>
+  </section>
+
+  <section id="card-telemetry" class="card span-all" hidden>
     <h2>System Telemetry (Real-Time &amp; History)</h2>
     <div class="actions">
       <button class="secondary" onclick="loadTelemetry(true)">Sample Now</button>
@@ -146,7 +208,7 @@
     <div id="tel-charts" class="charts"></div>
   </section>
 
-  <section class="card">
+  <section id="card-downloads" class="card" hidden>
     <h2>Download Manager (Headless Overnight)</h2>
     <p class="muted">Downloads stream directly to SATA storage (<code>/srv/data/downloads</code>) in the background and continue after closing your browser.</p>
     <form id="dl-form" class="mt" onsubmit="addDownload(event)">
@@ -163,7 +225,7 @@
     <div id="dl-list" class="mt"></div>
   </section>
 
-  <section class="card">
+  <section id="card-minidlna" class="card" hidden>
     <h2>Media Streaming (MiniDLNA)</h2>
     <div id="dlna-status" class="muted">Status: ...</div>
     <form id="dlna-form" class="mt" onsubmit="saveDlna(event)">
@@ -179,7 +241,7 @@
     </form>
   </section>
 
-  <section class="card">
+  <section id="card-usb_lcd" class="card" hidden>
     <h2>USB Hardware &amp; Character LCD</h2>
     <div id="usb-list" class="muted">Attached USB devices: ...</div>
     <form id="lcd-form" class="mt" onsubmit="saveLcd(event)">
@@ -236,6 +298,119 @@
     <pre id="log-out" class="mono">Click "Load / Refresh Logs" to inspect syslog, active connections, and health output.</pre>
   </section>
 </main>
+
+<dialog id="wizard-dialog" aria-labelledby="wiz-title">
+  <div class="dlg-head">
+    <h1 id="wiz-title">NAS200+ First-Time Setup Wizard</h1>
+    <form method="dialog"><button class="secondary sm" type="submit">Close</button></form>
+  </div>
+  <div id="wiz-steps" class="wiz-steps"></div>
+  <div class="wiz-body">
+    <div id="wiz-pane-0">
+      <div class="wiz-note">Step 1 of 5: Replace the default passwords (<code>nas200</code>) and optionally add your Ed25519 SSH public key. Leave password fields blank if you already changed them.</div>
+      <div class="row">
+        <label>New Root SSH Password <input type="password" id="w-rpass" placeholder="Min 4 chars (leave blank to keep)" autofocus></label>
+        <label>New Web Admin Password <input type="password" id="w-wpass" placeholder="Applied on final step"></label>
+      </div>
+      <label>Root SSH Authorized Keys (Ed25519 recommended)
+        <textarea id="w-keys" rows="3" placeholder="ssh-ed25519 AAAA... user@host"></textarea>
+      </label>
+      <label class="inline"><input type="checkbox" id="w-keyonly"> Disable SSH password auth (key-only, requires key above)</label>
+    </div>
+
+    <div id="wiz-pane-1" hidden>
+      <div class="wiz-note">Step 2 of 5: Configure how your NAS200+ joins your private LAN and keeps accurate time.</div>
+      <div class="row">
+        <label>Hostname (<code>&lt;name&gt;.local</code>) <input id="w-host" maxlength="63"></label>
+        <label>Network Mode
+          <select id="w-mode" onchange="toggleWizStatic()">
+            <option value="dhcp">DHCP (with static fallback)</option>
+            <option value="static">Static IP</option>
+          </select>
+        </label>
+      </div>
+      <div id="w-static-fields">
+        <div class="row">
+          <label>IP Address <input id="w-ip" placeholder="192.168.1.200"></label>
+          <label>Netmask <input id="w-mask" placeholder="255.255.255.0"></label>
+        </div>
+        <div class="row">
+          <label>Gateway <input id="w-gw" placeholder="192.168.1.1"></label>
+          <label>DNS Server <input id="w-dns" placeholder="192.168.1.1"></label>
+        </div>
+      </div>
+      <label>NTP Server <input id="w-ntp" placeholder="pool.ntp.org"></label>
+      <div class="actions">
+        <button type="button" class="secondary sm" onclick="wizSyncBrowserClock()">Sync Clock from Browser UTC</button>
+        <button type="button" class="secondary sm" onclick="syncNtp()">NTP Sync Now</button>
+      </div>
+    </div>
+
+    <div id="wiz-pane-2" hidden>
+      <div class="wiz-note">Step 3 of 5: Verify your internal SATA data drives and mounted <code>/srv/data</code> volume. The USB OS stick is automatically hidden here so you never format it by mistake.</div>
+      <div id="w-storage-summary"></div>
+      <div class="actions">
+        <button type="button" class="secondary sm" onclick="wizScanStorage()">Scan &amp; Mount Drives</button>
+      </div>
+      <p class="muted mt">Brand-new unformatted drives? SSH in and run <code>sfdisk</code> + <code>mdadm</code> / <code>mkfs.ext4</code> per <code>docs/STORAGE.md</code>, then click <strong>Scan &amp; Mount Drives</strong>.</p>
+    </div>
+
+    <div id="wiz-pane-3" hidden>
+      <div class="wiz-note">Step 4 of 5: Pick only the optional apps you want to enable. Everything unchecked stays OFF with zero idle RAM overhead on 32 MB hardware.</div>
+      <div class="feat-grid">
+        <label class="feat-item"><span><input type="checkbox" id="w-f-photos"> Photo Manager &amp; Viewer</span><span class="muted">Web gallery</span></label>
+        <label class="feat-item"><span><input type="checkbox" id="w-f-audio"> Web Audio Streamer</span><span class="muted">MP3/FLAC player</span></label>
+        <label class="feat-item"><span><input type="checkbox" id="w-f-downloads"> Download Manager</span><span class="muted">Overnight curl</span></label>
+        <label class="feat-item"><span><input type="checkbox" id="w-f-minidlna"> MiniDLNA Streaming</span><span class="muted">Smart TV DLNA</span></label>
+        <label class="feat-item"><span><input type="checkbox" id="w-f-telemetry"> System Telemetry</span><span class="muted">SVG charts</span></label>
+        <label class="feat-item"><span><input type="checkbox" id="w-f-usb_lcd"> USB Serial &amp; LCD</span><span class="muted">HD44780/LCDd</span></label>
+        <label class="feat-item"><span><input type="checkbox" id="w-f-nfsd"> NFSv3 Server</span><span class="muted">Linux shares</span></label>
+        <label class="feat-item"><span><input type="checkbox" id="w-f-rsyncd"> Rsync Daemon</span><span class="muted">Port 873</span></label>
+      </div>
+      <div class="row">
+        <label>Photos Directory <input id="w-f-pdir" value="/srv/data/photos"></label>
+        <label>Music / Audio Directory <input id="w-f-adir" value="/srv/data/music"></label>
+      </div>
+    </div>
+
+    <div id="wiz-pane-4" hidden>
+      <div class="wiz-note">Step 5 of 5: Review your setup summary and finish. You can re-open this wizard anytime from the <strong>Setup Wizard</strong> button in the header.</div>
+      <div id="w-finish-summary" class="kv"></div>
+      <p id="w-webpass-note" class="muted mt" hidden>Note: Your new Web Admin password will be applied when you click Finish; your browser will prompt you to sign in with the new password.</p>
+    </div>
+  </div>
+
+  <div class="wiz-foot">
+    <div class="actions" style="margin:0">
+      <button type="button" class="secondary sm" id="wiz-skip-all" onclick="finishWizard(false, true)">Skip Wizard</button>
+      <button type="button" class="secondary sm" id="wiz-back" onclick="wizNav(-1)">Back</button>
+    </div>
+    <div class="actions" style="margin:0">
+      <button type="button" class="secondary sm" id="wiz-skip" onclick="wizNav(1)">Skip Step</button>
+      <button type="button" id="wiz-next" onclick="wizSaveAndNext()">Save &amp; Next</button>
+      <button type="button" id="wiz-finish" onclick="finishWizard(false, false)" hidden>Finish</button>
+      <button type="button" class="secondary" id="wiz-finish-reboot" onclick="finishWizard(true, false)" hidden>Finish &amp; Reboot</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="photo-dialog" closedby="any" aria-labelledby="photo-dialog-title">
+  <div class="dlg-head">
+    <h1 id="photo-dialog-title">Photo</h1>
+    <form method="dialog"><button class="secondary sm" autofocus>Close</button></form>
+  </div>
+  <img id="photo-dialog-img" class="dlg-img" alt="">
+  <div class="actions" style="margin:0;justify-content:space-between">
+    <div class="actions" style="margin:0">
+      <button type="button" class="secondary sm" onclick="photoStep(-1)">Prev</button>
+      <button type="button" class="secondary sm" onclick="photoStep(1)">Next</button>
+    </div>
+    <div class="actions" style="margin:0">
+      <a id="photo-dialog-dl" class="btn secondary sm" download>Download</a>
+      <button type="button" class="danger sm" onclick="deleteActivePhoto()">Delete</button>
+    </div>
+  </div>
+</dialog>
 
 <div id="toast"></div>
 
@@ -376,8 +551,413 @@ async function loadStatus() {
     $('f-lcd-drv').value = d.lcd.driver || 'hd44780';
     $('f-lcd-size').value = d.lcd.size || '16x2';
   }
+  if (d.features) {
+    applyFeaturesUi(d.features);
+  }
   renderUsb(d.usb_hw);
   renderDownloads(d.downloads || []);
+  lastStatus = d;
+  if (d.setup_done === false && !wizAutoShown) {
+    wizAutoShown = true;
+    openWizard(false);
+  }
+}
+let lastStatus = null, wizAutoShown = false, wizStep = 0;
+const WIZ_LABELS = ['1. Security', '2. Network & Clock', '3. Storage', '4. Optional Apps', '5. Finish'];
+const wizLog = [];
+function openWizard(manual) {
+  wizStep = 0;
+  wizLog.length = 0;
+  const d = lastStatus || {};
+  $('w-rpass').value = '';
+  $('w-wpass').value = '';
+  if (d.ssh) {
+    $('w-keys').value = d.ssh.keys || '';
+    $('w-keyonly').checked = d.ssh.password_auth === 'no';
+  }
+  if (d.net) {
+    $('w-host').value = d.net.hostname || d.hostname || 'nas200';
+    $('w-mode').value = d.net.mode || 'dhcp';
+    $('w-ip').value = d.net.ipaddr || '192.168.1.200';
+    $('w-mask').value = d.net.netmask || '255.255.255.0';
+    $('w-gw').value = d.net.gateway || '192.168.1.1';
+    $('w-dns').value = d.net.dns || '192.168.1.1';
+    $('w-ntp').value = d.net.ntp || 'pool.ntp.org';
+  }
+  if (d.features) {
+    for (const k of ['photos', 'audio', 'downloads', 'minidlna', 'telemetry', 'usb_lcd', 'nfsd', 'rsyncd']) {
+      const cb = $('w-f-' + k);
+      if (cb) cb.checked = Number((d.features[k] || {}).enabled) === 1;
+    }
+    if (d.features.photos && d.features.photos.dir) $('w-f-pdir').value = d.features.photos.dir;
+    if (d.features.audio && d.features.audio.dir) $('w-f-adir').value = d.features.audio.dir;
+  }
+  toggleWizStatic();
+  renderWizStorage(d.storage);
+  renderWizStep();
+  const dlg = $('wizard-dialog');
+  if (!dlg.open) dlg.showModal();
+  if (manual) toast('Setup Wizard opened');
+}
+function toggleWizStatic() {
+  const isStatic = $('w-mode').value === 'static';
+  $('w-static-fields').style.opacity = isStatic ? '1' : '0.65';
+}
+function renderWizStorage(st) {
+  st = st || { disks: [], mounts: [] };
+  const parts = [];
+  if ((st.disks || []).length) {
+    parts.push(makeTable(
+      ['Drive', 'Model', 'Size', 'SMART'],
+      st.disks.map(x => [x.dev, x.model, `${x.size_gb} GiB`, x.smart])
+    ));
+  } else {
+    parts.push(el('div', 'No internal SATA data drives detected yet.', 'muted'));
+  }
+  if ((st.mounts || []).length) {
+    parts.push(makeTable(
+      ['Mounted Volume', 'Device', 'Available'],
+      st.mounts.map(m => [m.mount, m.dev, `${m.avail_mb} MB free (${m.use_pct})`])
+    ));
+  } else {
+    parts.push(el('div', 'No formatted volumes mounted under /srv/ yet.', 'muted'));
+  }
+  $('w-storage-summary').replaceChildren(...parts);
+}
+async function wizScanStorage() {
+  const r = await api('storage', 'cmd=mount');
+  toast(r.message || 'Storage scan complete', !r.ok);
+  const d = await api('status');
+  if (d && d.ok) {
+    lastStatus = d;
+    renderWizStorage(d.storage);
+  }
+}
+async function wizSyncBrowserClock() {
+  const iso = new Date().toISOString();
+  const utc = iso.slice(0, 10) + ' ' + iso.slice(11, 19);
+  const fd = new URLSearchParams({ cmd: 'set_utc', utc });
+  const r = await api('clock', fd.toString());
+  toast(r.message || 'Clock updated', !r.ok);
+  if (r.ok) wizLog.push(['Clock', utc + ' UTC']);
+}
+function renderWizStep() {
+  const pills = WIZ_LABELS.map((lbl, i) => {
+    const cls = i === wizStep ? 'wiz-step-pill active' : (i < wizStep ? 'wiz-step-pill done' : 'wiz-step-pill');
+    return el('span', lbl, cls);
+  });
+  $('wiz-steps').replaceChildren(...pills);
+  for (let i = 0; i < 5; i++) {
+    $('wiz-pane-' + i).hidden = (i !== wizStep);
+  }
+  $('wiz-back').hidden = (wizStep === 0);
+  $('wiz-skip').hidden = (wizStep === 4);
+  $('wiz-next').hidden = (wizStep === 4);
+  $('wiz-finish').hidden = (wizStep !== 4);
+  $('wiz-finish-reboot').hidden = (wizStep !== 4);
+  if (wizStep === 4) {
+    const enabledApps = ['photos', 'audio', 'downloads', 'minidlna', 'telemetry', 'usb_lcd', 'nfsd', 'rsyncd']
+      .filter(k => $('w-f-' + k).checked);
+    const rows = [
+      ['Hostname / Mode', `${$('w-host').value || 'nas200'} (${$('w-mode').value})`],
+      ['Root SSH Password', $('w-rpass').value ? 'Updated' : 'Unchanged'],
+      ['Web Admin Password', $('w-wpass').value ? 'Will update on Finish' : 'Unchanged'],
+      ['Optional Apps Enabled', enabledApps.length ? enabledApps.join(', ') : 'None (minimal overhead)'],
+      ['Photos / Music Dirs', `${$('w-f-pdir').value} · ${$('w-f-adir').value}`]
+    ].map(([k, v]) => {
+      const r = document.createElement('div');
+      r.append(el('span', k, 'k'), el('span', v, 'v'));
+      return r;
+    });
+    $('w-finish-summary').replaceChildren(...rows);
+    $('w-webpass-note').hidden = !$('w-wpass').value;
+  }
+}
+function wizNav(delta) {
+  wizStep = Math.max(0, Math.min(4, wizStep + delta));
+  renderWizStep();
+}
+async function wizSaveAndNext() {
+  if (wizStep === 0) {
+    // Save root password + SSH keys now; hold Web Admin password until Finish to avoid mid-wizard auth prompt
+    const fd = new URLSearchParams({
+      keys: $('w-keys').value,
+      rootpass: $('w-rpass').value,
+      webpass: '',
+      keyonly: $('w-keyonly').checked ? 'on' : ''
+    });
+    const r = await api('ssh', fd.toString());
+    if (!r.ok) return toast(r.message || 'Invalid SSH/password input', true);
+    toast('SSH & root access saved');
+  } else if (wizStep === 1) {
+    const fd = new URLSearchParams({
+      hostname: $('w-host').value,
+      mode: $('w-mode').value,
+      ipaddr: $('w-ip').value,
+      netmask: $('w-mask').value,
+      gateway: $('w-gw').value,
+      dns: $('w-dns').value,
+      ntp: $('w-ntp').value
+    });
+    const r = await api('network', fd.toString());
+    if (!r.ok) return toast(r.message || 'Invalid network input', true);
+    toast('Network configuration saved');
+  } else if (wizStep === 3) {
+    const fd = new URLSearchParams({
+      photos_dir: $('w-f-pdir').value,
+      audio_dir: $('w-f-adir').value
+    });
+    for (const k of ['photos', 'audio', 'downloads', 'minidlna', 'telemetry', 'usb_lcd', 'nfsd', 'rsyncd']) {
+      if ($('w-f-' + k).checked) fd.set(k, '1');
+    }
+    const r = await api('features', fd.toString());
+    if (!r.ok) return toast(r.message || 'Invalid feature settings', true);
+    toast('Optional features applied');
+  }
+  wizNav(1);
+}
+async function finishWizard(doReboot, skipped) {
+  if (!skipped && $('w-wpass').value) {
+    const fd = new URLSearchParams({
+      keys: $('w-keys').value,
+      rootpass: '',
+      webpass: $('w-wpass').value,
+      keyonly: $('w-keyonly').checked ? 'on' : ''
+    });
+    const r = await api('ssh', fd.toString());
+    if (!r.ok) return toast(r.message || 'Invalid Web Admin password', true);
+    $('w-wpass').value = '';
+  }
+  await api('wizard_complete', 'done=1');
+  $('wizard-dialog').close();
+  if (doReboot) {
+    await api('power', 'cmd=reboot');
+    toast('Setup complete — rebooting NAS200+...');
+  } else {
+    toast(skipped ? 'Setup Wizard skipped (re-open anytime from header)' : 'Initial setup complete!');
+    photoItems = []; audioItems = [];
+    loadStatus();
+  }
+}
+let photoDir = '', photoItems = [], photoIdx = -1;
+let audioDir = '', audioItems = [], audioIdx = -1;
+function applyFeaturesUi(f) {
+  const keys = ['photos', 'audio', 'downloads', 'minidlna', 'telemetry', 'usb_lcd', 'nfsd', 'rsyncd'];
+  for (const k of keys) {
+    const item = f[k] || { enabled: 0, installed: 0 };
+    const cb = $('ft-' + k);
+    const bd = $('fb-' + k);
+    if (cb) cb.checked = Number(item.enabled) === 1;
+    if (bd) {
+      if (!item.installed && k !== 'telemetry' && k !== 'usb_lcd') {
+        bd.textContent = 'not in build';
+        bd.className = 'badge warn';
+      } else {
+        bd.textContent = Number(item.enabled) === 1 ? 'on' : 'off';
+        bd.className = 'badge ' + (Number(item.enabled) === 1 ? 'ok' : '');
+      }
+    }
+    const card = $('card-' + k);
+    if (card) card.hidden = Number(item.enabled) !== 1;
+  }
+  if (f.photos && f.photos.dir) $('ft-pdir').value = f.photos.dir;
+  if (f.audio && f.audio.dir) $('ft-adir').value = f.audio.dir;
+  if (f.telemetry && Number(f.telemetry.enabled) === 1) loadTelemetry(false);
+  else if (telTimer) { clearInterval(telTimer); telTimer = null; $('live-tel').checked = false; }
+  if (f.photos && Number(f.photos.enabled) === 1 && !photoItems.length) loadMedia('photo', photoDir);
+  if (f.audio && Number(f.audio.enabled) === 1 && !audioItems.length) loadMedia('audio', audioDir);
+}
+async function saveFeatures(e) {
+  e.preventDefault();
+  const fd = new URLSearchParams(new FormData(e.target));
+  const r = await api('features', fd.toString());
+  toast(r.message || 'Features saved', !r.ok);
+  photoItems = []; audioItems = [];
+  loadStatus();
+}
+function mediaStreamUrl(kind, relPath) {
+  return `/cgi-bin/media.cgi?kind=${encodeURIComponent(kind)}&path=${encodeURIComponent(relPath)}`;
+}
+function renderCrumb(elId, kind, root, subdir) {
+  const box = $(elId);
+  const parts = subdir ? subdir.split('/').filter(Boolean) : [];
+  const nodes = [el('span', `${root || ''} `)];
+  const rootBtn = el('button', '/', 'secondary sm');
+  rootBtn.type = 'button';
+  rootBtn.onclick = () => loadMedia(kind, '');
+  nodes.push(rootBtn);
+  let acc = '';
+  for (const p of parts) {
+    acc = acc ? (acc + '/' + p) : p;
+    const target = acc;
+    const b = el('button', p, 'secondary sm');
+    b.type = 'button';
+    b.onclick = () => loadMedia(kind, target);
+    nodes.push(b);
+  }
+  box.replaceChildren(...nodes);
+}
+async function loadMedia(kind, subdir) {
+  const r = await api('media', undefined, false, `kind=${encodeURIComponent(kind)}&dir=${encodeURIComponent(subdir || '')}`);
+  if (!r || !r.ok) {
+    toast((r && r.message) || 'Failed to load media', true);
+    return;
+  }
+  if (kind === 'photo') {
+    photoDir = r.subdir || '';
+    photoItems = r.files || [];
+    renderCrumb('photo-crumb', 'photo', r.root, photoDir);
+    const dirBtns = (r.dirs || []).map(d => {
+      const b = el('button', '📁 ' + d.name, 'secondary sm');
+      b.type = 'button';
+      b.onclick = () => loadMedia('photo', d.path);
+      return b;
+    });
+    $('photo-dirs').replaceChildren(...dirBtns);
+    if (!photoItems.length) {
+      $('photo-grid').replaceChildren(el('div', r.note || 'No photos in this folder yet.', 'muted'));
+      return;
+    }
+    const tiles = photoItems.map((f, idx) => {
+      const btn = el('button', undefined, 'photo-tile');
+      btn.type = 'button';
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = f.name;
+      img.src = mediaStreamUrl('photo', f.path);
+      btn.append(img, el('div', `${f.name} (${f.size_kb} KB)`, 'cap'));
+      btn.onclick = () => openPhoto(idx);
+      return btn;
+    });
+    $('photo-grid').replaceChildren(...tiles);
+  } else {
+    audioDir = r.subdir || '';
+    audioItems = r.files || [];
+    audioIdx = -1;
+    renderCrumb('audio-crumb', 'audio', r.root, audioDir);
+    const dirBtns = (r.dirs || []).map(d => {
+      const b = el('button', '📁 ' + d.name, 'secondary sm');
+      b.type = 'button';
+      b.onclick = () => loadMedia('audio', d.path);
+      return b;
+    });
+    $('audio-dirs').replaceChildren(...dirBtns);
+    renderAudioTable(r.note);
+  }
+}
+function openPhoto(idx) {
+  if (idx < 0 || idx >= photoItems.length) return;
+  photoIdx = idx;
+  const f = photoItems[idx];
+  const url = mediaStreamUrl('photo', f.path);
+  $('photo-dialog-title').textContent = `${f.name} (${idx + 1}/${photoItems.length})`;
+  $('photo-dialog-img').src = url;
+  $('photo-dialog-img').alt = f.name;
+  $('photo-dialog-dl').href = url;
+  $('photo-dialog-dl').download = f.name;
+  const dlg = $('photo-dialog');
+  if (!dlg.open) dlg.showModal();
+}
+function photoStep(delta) {
+  if (!photoItems.length) return;
+  openPhoto((photoIdx + delta + photoItems.length) % photoItems.length);
+}
+async function deleteActivePhoto() {
+  if (photoIdx < 0 || photoIdx >= photoItems.length) return;
+  const f = photoItems[photoIdx];
+  if (!confirm(`Delete photo "${f.name}" permanently?`)) return;
+  const fd = new URLSearchParams({ kind: 'photo', cmd: 'delete', path: f.path });
+  const r = await api('media', fd.toString());
+  toast(r.message || 'Deleted', !r.ok);
+  $('photo-dialog').close();
+  loadMedia('photo', photoDir);
+}
+function renderAudioTable(note) {
+  const box = $('audio-list');
+  if (!audioItems.length) {
+    box.replaceChildren(el('div', note || 'No audio files in this folder yet.', 'muted'));
+    return;
+  }
+  const tbl = document.createElement('table');
+  const hdr = document.createElement('tr');
+  for (const h of ['Track', 'Size', 'Play']) hdr.appendChild(el('th', h));
+  tbl.appendChild(hdr);
+  audioItems.forEach((t, idx) => {
+    const tr = document.createElement('tr');
+    if (idx === audioIdx) tr.className = 'track-active';
+    tr.append(el('td', t.name), el('td', `${t.size_kb} KB`));
+    const td = document.createElement('td');
+    const b = el('button', idx === audioIdx ? 'Playing' : 'Play', 'secondary sm');
+    b.type = 'button';
+    b.onclick = () => playTrack(idx);
+    td.appendChild(b);
+    tr.appendChild(td);
+    tbl.appendChild(tr);
+  });
+  box.replaceChildren(tbl);
+}
+function playTrack(idx) {
+  if (idx < 0 || idx >= audioItems.length) return;
+  audioIdx = idx;
+  const t = audioItems[idx];
+  const player = $('audio-player');
+  player.src = mediaStreamUrl('audio', t.path);
+  player.play().catch(() => {});
+  $('audio-now').textContent = `Now Playing: ${t.name} (${idx + 1}/${audioItems.length})`;
+  renderAudioTable();
+}
+function playAllAudio() {
+  if (audioItems.length) playTrack(0);
+}
+function audioStep(delta) {
+  if (!audioItems.length) return;
+  if ($('audio-shuffle').checked && audioItems.length > 1) {
+    let next = audioIdx;
+    while (next === audioIdx) next = Math.floor(Math.random() * audioItems.length);
+    playTrack(next);
+  } else {
+    playTrack((audioIdx + delta + audioItems.length) % audioItems.length);
+  }
+}
+$('audio-player').addEventListener('ended', () => {
+  if (!audioItems.length) return;
+  if ($('audio-loop').checked) { playTrack(audioIdx); return; }
+  if ($('audio-shuffle').checked || audioIdx + 1 < audioItems.length) audioStep(1);
+});
+async function mkdirMedia(kind) {
+  const name = prompt('New folder name:');
+  if (!name) return;
+  const dir = kind === 'photo' ? photoDir : audioDir;
+  const fd = new URLSearchParams({ kind, cmd: 'mkdir', dir, name });
+  const r = await api('media', fd.toString());
+  toast(r.message || 'Folder created', !r.ok);
+  loadMedia(kind, dir);
+}
+async function uploadMedia(kind) {
+  const inp = $(kind === 'photo' ? 'photo-upload' : 'audio-upload');
+  const files = Array.from(inp.files || []);
+  if (!files.length) return toast('Choose file(s) first', true);
+  const dir = kind === 'photo' ? photoDir : audioDir;
+  for (const file of files) {
+    const qs = `kind=${encodeURIComponent(kind)}&dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`;
+    const r = await api('media_upload', file, true, qs);
+    if (!r.ok) { toast(r.message || 'Upload failed', true); break; }
+  }
+  inp.value = '';
+  toast(`Uploaded ${files.length} file(s)`);
+  loadMedia(kind, dir);
+}
+// Progressive-enhancement light-dismiss fallback for browsers without <dialog closedby>
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const outside = (e, dlg) => {
+    const r = dlg.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  const dlg = $('photo-dialog');
+  let downOut = false;
+  dlg.addEventListener('pointerdown', e => { downOut = outside(e, dlg); });
+  dlg.addEventListener('pointerup', e => { if (downOut && outside(e, dlg)) dlg.close(); });
 }
 function renderUsb(hw) {
   const box = $('usb-list');
@@ -598,7 +1178,6 @@ async function uploadOta(e) {
   loadStatus();
 }
 loadStatus();
-loadTelemetry(false);
 </script>
 </body>
 </html>

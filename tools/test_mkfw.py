@@ -186,17 +186,73 @@ class TestFirmwarePacker(unittest.TestCase):
         out_mail = run_cgi("health", "cmd=save_alerts&smtp=-badrelay&email=admin@lan.local")
         self.assertIn('"ok":false', out_mail)
 
-        # Reject invalid MiniDLNA dir, LCD device, and Download Manager URL
+        # Reject invalid MiniDLNA dir, LCD device, Download URL, and features dirs (and confirm opt-in gating)
+        out_feat_bad = run_cgi("features", "photos=1&photos_dir=%2Fetc%2Fpasswd&audio_dir=%2Fsrv%2Fdata%2Fmusic")
+        self.assertIn('"ok":false', out_feat_bad)
+        out_feat_trav = run_cgi("features", "audio=1&photos_dir=%2Fsrv%2Fdata%2Fphotos&audio_dir=%2Fsrv%2F..%2Fetc")
+        self.assertIn('"ok":false', out_feat_trav)
+
         out_dlna = run_cgi("minidlna", "cmd=save&enable=1&name=NAS&dir=%2Fetc%2Fpasswd")
         self.assertIn('"ok":false', out_dlna)
-        out_dlna_trav = run_cgi("minidlna", "cmd=save&enable=1&name=NAS&dir=%2Fsrv%2F..%2Fetc")
-        self.assertIn('"ok":false', out_dlna_trav)
-
         out_lcd = run_cgi("lcd", "cmd=save&mode=serial&dev=%2Fdev%2Fsda&baud=9600&driver=hd44780&size=16x2")
         self.assertIn('"ok":false', out_lcd)
-
         out_dl = run_cgi("downloads", "cmd=add&url=file%3A%2F%2F%2Fetc%2Fshadow")
         self.assertIn('"ok":false', out_dl)
+        out_media = run_cgi("media", "kind=photo&cmd=delete&path=..%2Fetc%2Fshadow")
+        self.assertIn('"ok":false', out_media)
+
+    def test_nas200_stream_range_and_security(self):
+        src_dir = REPO / "buildroot/package/nas200-tools/src"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_path = tmp / "nas200-stream"
+            subprocess.run(
+                ["gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-o", str(bin_path), str(src_dir / "nas200-stream.c")],
+                check=True,
+            )
+            media_root = tmp / "music"
+            media_root.mkdir()
+            mp3 = media_root / "track.mp3"
+            payload = b"ID3" + bytes(range(61))
+            mp3.write_bytes(payload)
+            svg = media_root / "evil.svg"
+            svg.write_text("<svg><script>alert(1)</script></svg>", encoding="utf-8")
+            secret = tmp / "secret.mp3"
+            secret.write_bytes(b"SECRET")
+            escape_link = media_root / "escape.mp3"
+            escape_link.symlink_to(secret)
+
+            # 1. Full 200 stream
+            p_full = subprocess.run(
+                [str(bin_path), "audio", str(media_root), "track.mp3"],
+                stdout=subprocess.PIPE,
+                check=True,
+            )
+            hdr, body = p_full.stdout.split(b"\r\n\r\n", 1)
+            self.assertIn(b"Content-Type: audio/mpeg", hdr)
+            self.assertIn(b"Accept-Ranges: bytes", hdr)
+            self.assertEqual(body, payload)
+
+            # 2. HTTP 206 Partial Content range seek
+            env_range = dict(os.environ, HTTP_RANGE="bytes=3-12")
+            p_rng = subprocess.run(
+                [str(bin_path), "audio", str(media_root), "track.mp3"],
+                env=env_range,
+                stdout=subprocess.PIPE,
+                check=True,
+            )
+            hdr_r, body_r = p_rng.stdout.split(b"\r\n\r\n", 1)
+            self.assertIn(b"Status: 206 Partial Content", hdr_r)
+            self.assertIn(b"Content-Range: bytes 3-12/64", hdr_r)
+            self.assertEqual(body_r, payload[3:13])
+
+            # 3. Reject unsupported SVG, ../ traversal, and symlink escape
+            p_svg = subprocess.run([str(bin_path), "photo", str(media_root), "evil.svg"], stdout=subprocess.PIPE, check=True)
+            self.assertIn(b"Status: 415", p_svg.stdout)
+            p_trav = subprocess.run([str(bin_path), "audio", str(media_root), "../secret.mp3"], stdout=subprocess.PIPE, check=True)
+            self.assertIn(b"Status: 400", p_trav.stdout)
+            p_sym = subprocess.run([str(bin_path), "audio", str(media_root), "escape.mp3"], stdout=subprocess.PIPE, check=True)
+            self.assertIn(b"Status: 403", p_sym.stdout)
 
 
 if __name__ == "__main__":
