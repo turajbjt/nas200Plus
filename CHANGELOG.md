@@ -4,6 +4,18 @@ All notable changes to **NAS200+** are documented in this file. The current rele
 
 ---
 
+## [0.5.2] (Beta) — 2026-12-25
+
+### Security & Hardening
+- **Comprehensive Web UI & CGI Input Sanitization (`api.cgi`, `media.cgi`, `index.html`)**:
+  - Separated single-line URL decoding (strips all control bytes including CR/LF) from multiline decoding (used exclusively for SSH `authorized_keys`).
+  - Added strict length and character allowlists across `HTTP_HOST`, query parameters, `/srv/` directories, media paths/filenames, octal-free IPv4 addresses, hostnames, SSH key counts/line lengths/base64 bodies, calendar-bounded UTC timestamps, download URLs/filenames/limits/job IDs, and MiniDLNA names.
+  - Fixed default private-LAN From address (`nas200@local`) email validation.
+  - Added page-level Content-Security-Policy (`<meta http-equiv="Content-Security-Policy">`) and matching HTML5 client-side input constraints in `webui/index.html`.
+- **Downstream Script Hardening**: Explicitly rejected unsafe filenames/paths in `nas200-media` (instead of silently stripping characters) and re-validated sourced config values in `S53minidlna`, `S54lcd`, `S52rsyncd`, and `nas200-lcdd`.
+
+---
+
 ## [0.5.1] (Beta) — 2026-12-25
 
 ### Added
