@@ -93,8 +93,10 @@ static int find_sata_disks(char disks[2][32])
 		qsort(found, (size_t)total, sizeof(found[0]), cmp_disk);
 
 	int count = total > 2 ? 2 : total;
-	for (int i = 0; i < count; i++)
-		snprintf(disks[i], 32, "%s", found[i]);
+	for (int i = 0; i < count; i++) {
+		memcpy(disks[i], found[i], sizeof(disks[i]));
+		disks[i][sizeof(disks[i]) - 1] = '\0';
+	}
 	return count;
 }
 

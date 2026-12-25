@@ -55,7 +55,7 @@ jobs:
       - name: Compile nas200-tools host hardened check (-Wall -Wextra -Werror)
         run: |
           make -C buildroot/package/nas200-tools/src \
-            CC=gcc CFLAGS="-O2 -D_FORTIFY_SOURCE=3 -fstack-protector-strong -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Wformat=2 -Wshadow" all
+            CC=gcc CFLAGS="-O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Wformat=2 -Wshadow" all
           make -C buildroot/package/nas200-tools/src clean
 
   build-and-qemu:
