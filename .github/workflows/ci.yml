@@ -3,6 +3,10 @@ name: NAS200+ Firmware CI
 permissions:
   contents: read
 
+concurrency:
+  group: nas200-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [master, main]
@@ -16,13 +20,14 @@ on:
         type: boolean
         default: true
       publish_release:
-        description: "Publish a downloadable GitHub Release for VERSION"
+        description: "Publish a downloadable GitHub Release (auto-bumps VERSION if already tagged)"
         type: boolean
-        default: false
+        default: true
 
 jobs:
   lint-and-unit:
     name: Shell, Python, JS, C & Unit Checks
+    if: github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -45,7 +50,7 @@ jobs:
 
       - name: Python syntax check & unit tests
         run: |
-          python3 -m py_compile tools/mkfw.py tools/mkusb.py tools/test_mkfw.py
+          python3 -m py_compile tools/mkfw.py tools/mkusb.py tools/bump_release.py tools/test_mkfw.py
           make test-unit
 
       - name: Web UI inline JavaScript syntax check
@@ -59,33 +64,65 @@ jobs:
           make -C buildroot/package/nas200-tools/src clean
 
   build-and-qemu:
-    name: Build Tier 3 Firmware, QEMU E2E & Release
+    name: Build Tier 3 Firmware, QEMU E2E & Auto-Release
     needs: lint-and-unit
-    if: (github.event_name == 'workflow_dispatch' && inputs.full_build) || startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.full_build) ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Resolve firmware version
+      - name: Resolve firmware version & auto-increment if needed
         id: ver
         run: |
+          SKIP_BUILD="false"
+          AUTO_BUMPED="false"
+          SHOULD_RELEASE="true"
+
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="$(tr -d '[:space:]' < VERSION)"
+            # If a v* tag already points to this exact commit on a branch push, let the tag workflow build & release once
+            if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ -n "$(git tag --points-at HEAD 'v*')" ]; then
+              echo "Commit is already tagged ($(git tag --points-at HEAD 'v*' | tr '\n' ' ')); skipping duplicate branch build."
+              SKIP_BUILD="true"
+              VER="$(tr -d '[:space:]' < VERSION)"
+            else
+              CUR_VER="$(tr -d '[:space:]' < VERSION)"
+              if git rev-parse -q --verify "refs/tags/v${CUR_VER}" >/dev/null 2>&1; then
+                VER="$(python3 tools/bump_release.py)"
+                AUTO_BUMPED="true"
+                echo "Auto-incremented release version ${CUR_VER} -> ${VER} and updated README.md & CHANGELOG.md"
+              else
+                VER="${CUR_VER}"
+              fi
+              if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.publish_release }}" != "true" ]; then
+                SHOULD_RELEASE="false"
+              fi
+            fi
           fi
+
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
-          echo "Building NAS200+ version ${VER} (tag v${VER})"
+          echo "skip_build=${SKIP_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "auto_bumped=${AUTO_BUMPED}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: version=${VER}, tag=v${VER}, skip_build=${SKIP_BUILD}, auto_bumped=${AUTO_BUMPED}, should_release=${SHOULD_RELEASE}"
 
       - name: Install host QEMU & disk tools
+        if: steps.ver.outputs.skip_build != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs fdisk util-linux openssh-client curl xz-utils
 
       - name: Cache Buildroot downloads
+        if: steps.ver.outputs.skip_build != 'true'
         uses: actions/cache@v6
         with:
           path: dl
@@ -93,18 +130,23 @@ jobs:
           restore-keys: nas200plus-dl-
 
       - name: Build reproducible Docker builder
+        if: steps.ver.outputs.skip_build != 'true'
         run: make docker
 
       - name: Build Flash Rescue & USB A/B images
+        if: steps.ver.outputs.skip_build != 'true'
         run: make all VERSION="${{ steps.ver.outputs.version }}"
 
       - name: Run 5-stage QEMU i486/32MB verification suite
+        if: steps.ver.outputs.skip_build != 'true'
         run: make test-qemu VERSION="${{ steps.ver.outputs.version }}"
 
       - name: Package compressed release bundle & SHA256SUMS
+        if: steps.ver.outputs.skip_build != 'true'
         run: make release-bundle VERSION="${{ steps.ver.outputs.version }}"
 
       - name: Upload workflow artifacts
+        if: steps.ver.outputs.skip_build != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: nas200-plus-firmware-v${{ steps.ver.outputs.version }}
@@ -116,8 +158,27 @@ jobs:
             out/release/SHA256SUMS.txt
           retention-days: 14
 
+      - name: Commit auto-bumped version/docs & push release tag
+        if: steps.ver.outputs.skip_build != 'true' && steps.ver.outputs.should_release == 'true' && !startsWith(github.ref, 'refs/tags/v')
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          AUTO_BUMPED: ${{ steps.ver.outputs.auto_bumped }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "${AUTO_BUMPED}" = "true" ] && ! git diff --quiet VERSION README.md CHANGELOG.md; then
+            git add VERSION README.md CHANGELOG.md
+            git commit -m "chore(release): ${TAG} [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            git tag -a "${TAG}" -m "NAS200+ ${TAG} (Beta)"
+            git push origin "${TAG}"
+          fi
+
       - name: Publish downloadable GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release
+        if: steps.ver.outputs.skip_build != 'true' && steps.ver.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VER: ${{ steps.ver.outputs.version }}

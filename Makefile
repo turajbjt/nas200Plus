@@ -30,13 +30,15 @@ OUT_FLASH := out/flash
 OUT_USB   := out/usb
 REL_DIR   := out/release
 
-.PHONY: all docker flash usb pack-flash pack-usb release-bundle rebuild-kernel test-unit test-qemu clean help
+.PHONY: all docker flash usb pack-flash pack-usb release-bundle bump release rebuild-kernel test-unit test-qemu clean help
 
 help:
 	@echo "NAS200+ Build Targets:"
 	@echo "  make docker          Build pinned Buildroot 2026.02 LTS Docker builder"
 	@echo "  make all             Build Flash Rescue (.bin + OTA) and USB A/B OS (.img + OTA)"
 	@echo "  make release-bundle  Compress USB image (.img.xz) and generate SHA256SUMS.txt"
+	@echo "  make bump            Auto-increment VERSION (patch) and update README.md & CHANGELOG.md"
+	@echo "  make release         Auto-bump version/docs, run unit tests, build all images, bundle & QEMU E2E"
 	@echo "  make usb MINIMAL=1   Build minimal USB OS (omits MiniDLNA, LCDproc, curl, NFSv3, htop/iperf3)"
 	@echo "  make usb WITH_MINIDLNA=0 WITH_LCDPROC=0  Customize compiled-in optional packages"
 	@echo "  make flash           Build Linux 6.12 LTS kernel + Flash Rescue images"
@@ -136,6 +138,18 @@ release-bundle:
 		$(REL_DIR)/nas200-usb-disk-v$(VERSION).img.xz \
 		$(REL_DIR)/nas200-usb-ota-v$(VERSION).tar.gz \
 		$(REL_DIR)/SHA256SUMS.txt
+
+bump:
+	python3 tools/bump_release.py
+
+release:
+	@NEW_VER="$$(python3 tools/bump_release.py)"; \
+	echo "=== Building & verifying NAS200+ release v$$NEW_VER ==="; \
+	$(MAKE) test-unit && \
+	$(MAKE) all VERSION="$$NEW_VER" && \
+	$(MAKE) release-bundle VERSION="$$NEW_VER" && \
+	(cd $(REL_DIR) && sha256sum -c SHA256SUMS.txt) && \
+	$(MAKE) test-qemu VERSION="$$NEW_VER"
 
 rebuild-kernel:
 	rm -rf $(OUT_FLASH)/build/linux-[0-9]* $(OUT_USB)/build/linux-[0-9]*

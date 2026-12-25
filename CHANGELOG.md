@@ -4,6 +4,15 @@ All notable changes to **NAS200+** are documented in this file. The current rele
 
 ---
 
+## [0.5.3] (Beta) — 2026-12-25
+
+### Changed
+- Add automated release version bumper (tools/bump_release.py) and Makefile bump/release targets
+- Add persistent workspace release policy in AGENTS.md
+- Update GitHub Actions CI to automatically increment VERSION, update README.md/CHANGELOG.md, run 5-stage QEMU verification, and publish downloadable GitHub Releases on every push to master
+
+---
+
 ## [0.5.2] (Beta) — 2026-12-25
 
 ### Security & Hardening

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import bump_release
 import mkfw
 import mkusb
 
@@ -394,6 +395,28 @@ class TestFirmwarePacker(unittest.TestCase):
             )
             self.assertNotEqual(check.returncode, 0)
             self.assertIn("unsafe archive entry", check.stderr)
+
+    def test_bump_release_increments_and_updates_docs(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            (tmp / "VERSION").write_text("0.5.2\n", encoding="utf-8")
+            (tmp / "README.md").write_text("# Default version is read from VERSION (currently 0.5.2)\n", encoding="utf-8")
+            (tmp / "CHANGELOG.md").write_text("# Changelog\n\n---\n\n## [0.5.2] (Beta) — 2026-12-25\n\n- Old\n", encoding="utf-8")
+
+            self.assertEqual(bump_release.bump_release(tmp, dry_run=True), "0.5.3")
+            self.assertEqual((tmp / "VERSION").read_text(encoding="utf-8").strip(), "0.5.2")
+
+            new_v = bump_release.bump_release(tmp, notes=["Test change A", "Test change B"])
+            self.assertEqual(new_v, "0.5.3")
+            self.assertEqual((tmp / "VERSION").read_text(encoding="utf-8").strip(), "0.5.3")
+            self.assertIn("(currently 0.5.3)", (tmp / "README.md").read_text(encoding="utf-8"))
+            cl = (tmp / "CHANGELOG.md").read_text(encoding="utf-8")
+            self.assertIn("## [0.5.3] (Beta)", cl)
+            self.assertIn("- Test change A", cl)
+            self.assertLess(cl.index("## [0.5.3]"), cl.index("## [0.5.2]"))
+
+            minor_v = bump_release.bump_release(tmp, part="minor", notes=["Minor feature"])
+            self.assertEqual(minor_v, "0.6.0")
 
 
 if __name__ == "__main__":

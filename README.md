@@ -110,7 +110,7 @@ For full step-by-step instructions (Windows, macOS, Linux, checksum verification
 make docker
 
 # Build both Flash Rescue (.bin + flash OTA) and Tier 3 USB A/B OS (.img + USB OTA)
-# Default version is read from VERSION (currently 0.5.2)
+# Default version is read from VERSION (currently 0.5.3)
 make all
 
 # Optional: also compress USB image (.img.xz) and write SHA256SUMS.txt for publishing
