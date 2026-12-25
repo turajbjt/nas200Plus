@@ -206,6 +206,15 @@ class TestFirmwarePacker(unittest.TestCase):
         out_ml_ip = run_cgi("network", "hostname=nas200&mode=static&ipaddr=192.168.1.10%0A192.168.1.11")
         self.assertIn('"ok":false', out_ml_ip)
 
+        out_octal_ip = run_cgi("network", "hostname=nas200&mode=static&ipaddr=010.0.0.1")
+        self.assertIn('"ok":false', out_octal_ip)
+
+        out_bad_host_hdr = run_cgi(
+            "power", "cmd=fan_toggle",
+            extra_env={"HTTP_HOST": "nas200.local/evil"},
+        )
+        self.assertIn('"ok":false', out_bad_host_hdr)
+
         out_ntp = run_cgi("network", "hostname=nas200&mode=dhcp&ntp=-evil.flag")
         self.assertIn('"ok":false', out_ntp)
 
@@ -215,17 +224,52 @@ class TestFirmwarePacker(unittest.TestCase):
         out_key_bad = run_cgi("ssh", "keys=ssh-ed25519%20not!valid!base64")
         self.assertIn('"ok":false', out_key_bad)
 
+        out_key_short = run_cgi("ssh", "keys=ssh-ed25519%20AAAA")
+        self.assertIn('"ok":false', out_key_short)
+
         out_pw = run_cgi("ssh", "keys=&rootpass=-leadingdash")
         self.assertIn('"ok":false', out_pw)
 
         out_ts = run_cgi("clock", "cmd=set_utc&utc=not-a-date")
         self.assertIn('"ok":false', out_ts)
 
+        out_ts_bad_cal = run_cgi("clock", "cmd=set_utc&utc=2026-19-40+29%3A00%3A00")
+        self.assertIn('"ok":false', out_ts_bad_cal)
+
         out_ts_ml = run_cgi("clock", "cmd=set_utc&utc=2026-01-01+00%3A00%3A00%0Aevil")
         self.assertIn('"ok":false', out_ts_ml)
 
         out_mail = run_cgi("health", "cmd=save_alerts&smtp=-badrelay&email=admin@lan.local")
         self.assertIn('"ok":false', out_mail)
+
+        out_mail_bad = run_cgi("health", "cmd=save_alerts&smtp=mail.lan&email=a..b@lan.local&from=nas200@local")
+        self.assertIn('"ok":false', out_mail_bad)
+
+        # Verify media.cgi blocks invalid paths (traversal, leading dash, shell metachars)
+        media_cgi = REPO / "webui/cgi-bin/media.cgi"
+        for bad_path in ("../etc/passwd", "-bad.mp3", "a;id.mp3", "/etc/passwd"):
+            p_m = subprocess.run(
+                [str(media_cgi)],
+                env=dict(os.environ, QUERY_STRING=f"kind=audio&path={bad_path}"),
+                stdout=subprocess.PIPE,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Status: 400", p_m.stdout, f"media.cgi must reject {bad_path}")
+            self.assertIn("X-Content-Type-Options: nosniff", p_m.stdout)
+
+        # Verify is_valid_email accepts private-LAN default nas200@local while rejecting malformed addresses
+        email_check = subprocess.run(
+            [
+                "sh",
+                "-c",
+                f'eval "$(sed -n \'/^is_valid_email()/,/^}}/p\' {cgi})"; '
+                'is_valid_email "nas200@local" && is_valid_email "admin@lan.local" && '
+                '! is_valid_email "-bad@local" && ! is_valid_email "a..b@local" && ! is_valid_email "a@b@c"',
+            ],
+            check=False,
+        )
+        self.assertEqual(email_check.returncode, 0)
 
         # Reject invalid MiniDLNA dir, LCD device, Download URL, and features dirs (and confirm opt-in gating)
         out_feat_bad = run_cgi("features", "photos=1&photos_dir=%2Fetc%2Fpasswd&audio_dir=%2Fsrv%2Fdata%2Fmusic")

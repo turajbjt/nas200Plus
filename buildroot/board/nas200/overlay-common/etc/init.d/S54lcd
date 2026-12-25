@@ -10,6 +10,11 @@ FEATURE_USB_LCD="0"
 [ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 [ -r /cfg/config/lcd.conf ] && . /cfg/config/lcd.conf
 [ "${FEATURE_USB_LCD}" = "1" ] || LCD_MODE="off"
+case "$LCD_MODE" in off|serial|lcdproc) ;; *) LCD_MODE="off" ;; esac
+case "$LCD_DEV" in /dev/ttyUSB[0-9]|/dev/ttyACM[0-9]) ;; *) LCD_DEV="/dev/ttyUSB0" ;; esac
+case "$LCD_BAUD" in 9600|19200|38400|57600|115200) ;; *) LCD_BAUD="9600" ;; esac
+case "$LCD_DRIVER" in hd44780|CFontz|CFontzPacket|MtxOrb|text) ;; *) LCD_DRIVER="hd44780" ;; esac
+case "$LCD_SIZE" in 16x2|20x2|20x4) ;; *) LCD_SIZE="16x2" ;; esac
 
 PID_LCDD="/run/lcdd.pid"
 PID_PUSH="/run/nas200-lcdd.pid"

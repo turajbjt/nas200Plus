@@ -15,11 +15,21 @@ PIDFILE="/run/minidlna.pid"
 GENCONF="/run/minidlna.conf"
 
 write_conf() {
-    # Ensure media dir is strictly under /srv/
+    # Ensure media dir is strictly under /srv/ and port/name are safe
     case "$MINIDLNA_DIR" in
-        /srv/*) ;;
+        /srv/?*)
+            case "$MINIDLNA_DIR" in
+                *..*|*[!A-Za-z0-9/_.-]*) MINIDLNA_DIR="/srv/data/media" ;;
+            esac
+            ;;
         *) MINIDLNA_DIR="/srv/data/media" ;;
     esac
+    case "$MINIDLNA_PORT" in
+        ""|*[!0-9]*) MINIDLNA_PORT="8200" ;;
+    esac
+    [ "$MINIDLNA_PORT" -ge 1024 ] && [ "$MINIDLNA_PORT" -le 65535 ] || MINIDLNA_PORT="8200"
+    MINIDLNA_NAME="$(printf '%s' "$MINIDLNA_NAME" | tr -cd 'A-Za-z0-9 ._+-' | cut -c1-64)"
+    [ -n "$MINIDLNA_NAME" ] || MINIDLNA_NAME="NAS200+ Media"
     db_root="/srv/data/.minidlna"
     if ! grep -q ' /srv/data ' /proc/mounts 2>/dev/null; then
         first_mp="$(awk '$2 ~ /^\/srv\// {print $2; exit}' /proc/mounts 2>/dev/null || true)"

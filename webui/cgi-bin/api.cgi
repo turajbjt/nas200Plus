@@ -30,6 +30,12 @@ require_post_and_csrf() {
         exit 0
     fi
     host="${HTTP_HOST:-}"
+    case "$host" in
+        *[[:space:]]*|*/*|*@*)
+            printf '{"ok":false,"message":"Invalid Host header."}\n'
+            exit 0
+            ;;
+    esac
     origin="${HTTP_ORIGIN:-}"
     if [ -n "$origin" ]; then
         if [ -z "$host" ] || { [ "$origin" != "http://${host}" ] && [ "$origin" != "https://${host}" ]; }; then
@@ -49,10 +55,10 @@ require_post_and_csrf() {
     fi
 }
 
-urldecode() {
-    # BusyBox httpd -d decodes application/x-www-form-urlencoded cleanly; strip NUL/control chars except LF
+urldecode_raw() {
+    # BusyBox httpd -d decodes application/x-www-form-urlencoded cleanly
     if command -v httpd >/dev/null 2>&1 && dec="$(httpd -d "$1" 2>/dev/null)"; then
-        printf '%s' "$dec" | tr -d '\000-\010\013-\037\177'
+        printf '%s' "$dec"
     else
         printf '%s' "$1" | awk '
             BEGIN { for (i = 0; i < 256; i++) hex[sprintf("%02X", i)] = hex[sprintf("%02x", i)] = sprintf("%c", i) }
@@ -65,17 +71,27 @@ urldecode() {
                 }
                 printf "%s%s", out, $0
             }
-        ' | tr -d '\000-\010\013-\037\177'
+        '
     fi
 }
 
+urldecode_single() {
+    # Single-line field: strip ALL control bytes including CR/LF/NUL/DEL
+    urldecode_raw "$1" | tr -d '\000-\037\177'
+}
+
+urldecode_multiline() {
+    # Multiline field (SSH authorized_keys only): keep LF (\012), strip all other control bytes
+    urldecode_raw "$1" | tr -d '\000-\010\013-\037\177'
+}
+
 get_qs() {
-    printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1 | tr -cd 'A-Za-z0-9_-'
+    printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1 | tr -cd 'A-Za-z0-9_-' | cut -c1-64
 }
 
 get_qs_decoded() {
     raw="$(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)"
-    urldecode "$raw"
+    urldecode_single "$raw" | cut -c1-512
 }
 
 load_features() {
@@ -94,15 +110,49 @@ load_features() {
 
 is_valid_srv_dir() {
     d="$1"
+    [ "${#d}" -ge 6 ] && [ "${#d}" -le 128 ] || return 1
     case "$d" in
-        /srv/*)
+        /srv/?*)
             case "$d" in
-                *..*|*[!A-Za-z0-9/_.-]*) return 1 ;;
+                */|*//*|*..*|/srv/.*|*[!A-Za-z0-9/_.-]*) return 1 ;;
                 *) return 0 ;;
             esac
             ;;
         *) return 1 ;;
     esac
+}
+
+is_valid_rel_path() {
+    p="$1"
+    [ -z "$p" ] && return 0
+    [ "${#p}" -le 256 ] || return 1
+    case "$p" in
+        /*|*/|-*|*//*|*..*|*\\*|*[!A-Za-z0-9._\ /+-]*) return 1 ;;
+    esac
+    return 0
+}
+
+is_valid_filename() {
+    f="$1"
+    [ -n "$f" ] && [ "${#f}" -le 128 ] || return 1
+    case "$f" in
+        "."|".."|.*|-*|*..*|*/*|*\\*|*[!A-Za-z0-9._\ +-]*) return 1 ;;
+    esac
+    return 0
+}
+
+is_valid_http_url() {
+    u="$1"
+    [ -n "$u" ] && [ "${#u}" -le 1024 ] || return 1
+    case "$u" in
+        http://?*|https://?*) ;;
+        *) return 1 ;;
+    esac
+    case "$u" in
+        *[[:space:]]*|*\"*|*\'*|*\`*|*\$*|*\;*|*\|*|*\&*|*\\*|*\<*|*\>*|*\(*|*\)*) return 1 ;;
+    esac
+    cleaned="$(printf '%s' "$u" | tr -cd '\041-\176')"
+    [ "$cleaned" = "$u" ]
 }
 
 read_post() {
@@ -124,7 +174,12 @@ read_post() {
 
 get_form() {
     raw="$(printf '%s' "${POST_DATA:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)"
-    urldecode "$raw"
+    urldecode_single "$raw"
+}
+
+get_form_multiline() {
+    raw="$(printf '%s' "${POST_DATA:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)"
+    urldecode_multiline "$raw"
 }
 
 remount_cfg() {
@@ -143,7 +198,7 @@ is_valid_hostname() {
 
 is_valid_ipv4() {
     v="$1"
-    [ -n "$v" ] || return 1
+    [ -n "$v" ] && [ "${#v}" -le 15 ] || return 1
     case "$v" in
         *[!0-9.]*) return 1 ;;
     esac
@@ -153,6 +208,7 @@ is_valid_ipv4() {
         {
             for (i = 1; i <= 4; i++) {
                 if ($i !~ /^[0-9]+$/ || length($i) > 3) exit 1
+                if (length($i) > 1 && substr($i, 1, 1) == "0") exit 1
                 if ($i + 0 < 0 || $i + 0 > 255) exit 1
             }
         }
@@ -162,9 +218,9 @@ is_valid_ipv4() {
 is_valid_host() {
     v="$1"
     [ -n "$v" ] && [ "${#v}" -le 128 ] || return 1
-    # Block leading '-' to prevent CLI option injection into ntpd/sendmail
+    # Block leading/trailing '-' or '.' and '..' to prevent CLI option injection into ntpd/sendmail
     case "$v" in
-        -*|*-|*..*|*[!A-Za-z0-9._-]*) return 1 ;;
+        -*|*-|.*|*.|*..*|*[!A-Za-z0-9.-]*) return 1 ;;
     esac
     return 0
 }
@@ -173,8 +229,18 @@ is_valid_email() {
     v="$1"
     [ -n "$v" ] && [ "${#v}" -le 128 ] || return 1
     case "$v" in
-        -*|*@*@*|*[!A-Za-z0-9._%+@-]*) return 1 ;;
-        ?*@?*.?*) return 0 ;;
+        -*|.*|*@*@*|*..*|*[!A-Za-z0-9._%+@-]*) return 1 ;;
+        ?*@?*)
+            local_part="${v%%@*}"
+            domain_part="${v#*@}"
+            case "$local_part" in
+                -*|*-|.*|*.) return 1 ;;
+            esac
+            case "$domain_part" in
+                -*|*-|.*|*.|*[!A-Za-z0-9.-]*) return 1 ;;
+            esac
+            return 0
+            ;;
         *) return 1 ;;
     esac
 }
@@ -192,7 +258,13 @@ is_valid_password() {
 
 validate_ssh_keys() {
     # Every non-empty line must begin with a standard SSH public key algorithm + valid base64 key body (blocks option injection)
+    count=0
     printf '%s\n' "$1" | sed '/^[[:space:]]*$/d' | while IFS= read -r line; do
+        count=$((count + 1))
+        [ "$count" -le 32 ] || exit 1
+        [ "${#line}" -le 2048 ] || exit 1
+        cleaned="$(printf '%s' "$line" | tr -cd '\040-\176')"
+        [ "$cleaned" = "$line" ] || exit 1
         case "$line" in
             "ssh-ed25519 "*|"ssh-rsa "*|"ecdsa-sha2-nistp256 "*|"ecdsa-sha2-nistp384 "*|"ecdsa-sha2-nistp521 "*|"sk-ssh-ed25519@openssh.com "*|"sk-ecdsa-sha2-nistp256@openssh.com "*)
                 ;;
@@ -201,8 +273,9 @@ validate_ssh_keys() {
                 ;;
         esac
         rest="${line#* }"
+        while [ "${rest# }" != "$rest" ]; do rest="${rest# }"; done
         keybody="${rest%% *}"
-        [ -n "$keybody" ] || exit 1
+        [ "${#keybody}" -ge 16 ] || exit 1
         case "$keybody" in
             *[!A-Za-z0-9+/=]*) exit 1 ;;
         esac
@@ -283,11 +356,11 @@ case "$ACTION" in
         CUR_IP="$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2; exit}')"
         CUR_MAC="$(cat /sys/class/net/eth0/address 2>/dev/null || echo "n/a")"
         UPTIME="$(uptime | sed 's/^ *//')"
-        MEM_TOT="$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo)"
-        MEM_AVAIL="$(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"
+        MEM_TOT="$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo)"; : "${MEM_TOT:=0}"
+        MEM_AVAIL="$(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"; : "${MEM_AVAIL:=0}"
         MEM_USED=$(( MEM_TOT - MEM_AVAIL ))
-        SWP_TOT="$(awk '/SwapTotal:/ {print int($2/1024)}' /proc/meminfo)"
-        SWP_FREE="$(awk '/SwapFree:/ {print int($2/1024)}' /proc/meminfo)"
+        SWP_TOT="$(awk '/SwapTotal:/ {print int($2/1024)}' /proc/meminfo)"; : "${SWP_TOT:=0}"
+        SWP_FREE="$(awk '/SwapFree:/ {print int($2/1024)}' /proc/meminfo)"; : "${SWP_FREE:=0}"
         SWP_USED=$(( SWP_TOT - SWP_FREE ))
         FAN="$(nas200-hw fan status 2>/dev/null || echo "on")"
         STORAGE_JSON="$(nas200-storage json 2>/dev/null || echo '{"disks":[],"mounts":[],"mdstat":""}')"
@@ -440,13 +513,26 @@ EOF
                 url="$(get_form url)"
                 fname="$(get_form filename)"
                 limit="$(get_form limit)"
-                case "$url" in
-                    http://?*|https://?*) ;;
-                    *)
-                        printf '{"ok":false,"message":"Invalid URL (must start with http:// or https://)."}\n'
+                if ! is_valid_http_url "$url"; then
+                    printf '{"ok":false,"message":"Invalid URL (must be http:// or https:// with no whitespace or shell characters)."}\n'
+                    exit 0
+                fi
+                if [ -n "$fname" ] && ! is_valid_filename "$fname"; then
+                    printf '{"ok":false,"message":"Invalid download filename."}\n'
+                    exit 0
+                fi
+                if [ -n "$limit" ]; then
+                    case "$limit" in
+                        *[!0-9]*)
+                            printf '{"ok":false,"message":"Invalid rate limit (expected non-negative integer KB/s)."}\n'
+                            exit 0
+                            ;;
+                    esac
+                    if [ "$limit" -gt 100000 ]; then
+                        printf '{"ok":false,"message":"Rate limit too large (max 100000 KB/s)."}\n'
                         exit 0
-                        ;;
-                esac
+                    fi
+                fi
                 if out="$(nas200-dl add "$url" "$fname" "$limit" 2>&1)"; then
                     printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
                 else
@@ -455,6 +541,17 @@ EOF
                 ;;
             cancel)
                 id="$(get_form id)"
+                case "$id" in
+                    [0-9]*-[0-9]*)
+                        case "$id" in
+                            *[!0-9-]*) printf '{"ok":false,"message":"Invalid download job ID."}\n'; exit 0 ;;
+                        esac
+                        ;;
+                    *)
+                        printf '{"ok":false,"message":"Invalid download job ID."}\n'
+                        exit 0
+                        ;;
+                esac
                 if out="$(nas200-dl cancel "$id" 2>&1)"; then
                     printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
                 else
@@ -487,9 +584,18 @@ EOF
                 [ "$en" = "on" ] || [ "$en" = "1" ] && en="1" || en="0"
                 [ -n "$name" ] || name="NAS200+ Media"
                 [ -n "$mdir" ] || mdir="/srv/data/media"
+                if [ "${#name}" -gt 64 ]; then
+                    printf '{"ok":false,"message":"MiniDLNA friendly name too long (max 64 chars)."}\n'
+                    exit 0
+                fi
                 case "$name" in
-                    *[!A-Za-z0-9\ ._+-]*)
+                    -*|*[!A-Za-z0-9\ ._+-]*)
                         printf '{"ok":false,"message":"Invalid MiniDLNA friendly name."}\n'
+                        exit 0
+                        ;;
+                    *[A-Za-z0-9]*) ;;
+                    *)
+                        printf '{"ok":false,"message":"MiniDLNA friendly name must include an alphanumeric character."}\n'
                         exit 0
                         ;;
                 esac
@@ -594,6 +700,10 @@ EOF
                 printf '{"ok":false,"message":"Web Audio Streamer is disabled. Enable it under Optional Features."}\n'
                 exit 0
             fi
+            if ! is_valid_rel_path "$subdir"; then
+                printf '{"ok":false,"message":"Invalid media subdirectory path."}\n'
+                exit 0
+            fi
             case "$kind" in
                 photo|audio)
                     nas200-media list "$kind" "$subdir" 2>/dev/null || printf '{"ok":false,"message":"Failed to list media directory."}\n'
@@ -619,6 +729,14 @@ EOF
             mkdir)
                 subdir="$(get_form dir)"
                 name="$(get_form name)"
+                if ! is_valid_rel_path "$subdir"; then
+                    printf '{"ok":false,"message":"Invalid parent folder path."}\n'
+                    exit 0
+                fi
+                if ! is_valid_filename "$name"; then
+                    printf '{"ok":false,"message":"Invalid folder name."}\n'
+                    exit 0
+                fi
                 if out="$(nas200-media mkdir "$kind" "$subdir" "$name" 2>&1)"; then
                     printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
                 else
@@ -627,6 +745,10 @@ EOF
                 ;;
             delete)
                 rel="$(get_form path)"
+                if [ -z "$rel" ] || ! is_valid_rel_path "$rel"; then
+                    printf '{"ok":false,"message":"Invalid media file path."}\n'
+                    exit 0
+                fi
                 if out="$(nas200-media delete "$kind" "$rel" 2>&1)"; then
                     printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
                 else
@@ -664,6 +786,16 @@ EOF
                 exit 0
                 ;;
         esac
+        if ! is_valid_rel_path "$subdir"; then
+            cat >/dev/null
+            printf '{"ok":false,"message":"Invalid destination directory."}\n'
+            exit 0
+        fi
+        if ! is_valid_filename "$fname"; then
+            cat >/dev/null
+            printf '{"ok":false,"message":"Invalid upload filename."}\n'
+            exit 0
+        fi
         clen="${CONTENT_LENGTH:-0}"
         case "$clen" in
             ""|*[!0-9]*) clen=0 ;;
@@ -746,7 +878,7 @@ EOF
 
     ssh)
         read_post
-        keys="$(get_form keys)"
+        keys="$(get_form_multiline keys)"
         rpass="$(get_form rootpass)"
         wpass="$(get_form webpass)"
         keyonly="$(get_form keyonly)"
@@ -852,7 +984,7 @@ EOF
                         exit 0
                         ;;
                 esac
-                if ! printf '%s\n' "$ts" | grep -qE '^20[2-9][0-9]-[0-1][0-9]-[0-3][0-9] [0-2][0-9]:[0-5][0-9]:[0-5][0-9]$'; then
+                if ! printf '%s\n' "$ts" | grep -qE '^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]) ([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$'; then
                     printf '{"ok":false,"message":"Invalid UTC timestamp (expected YYYY-MM-DD HH:MM:SS)."}\n'
                     exit 0
                 fi

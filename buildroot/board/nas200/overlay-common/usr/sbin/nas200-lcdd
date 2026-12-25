@@ -12,6 +12,8 @@ LCD_DEV="/dev/ttyUSB0"
 LCD_BAUD="9600"
 LCD_SIZE="16x2"
 [ -r /cfg/config/lcd.conf ] && . /cfg/config/lcd.conf
+case "$LCD_DEV" in /dev/ttyUSB[0-9]|/dev/ttyACM[0-9]) ;; *) LCD_DEV="/dev/ttyUSB0" ;; esac
+case "$LCD_BAUD" in 9600|19200|38400|57600|115200) ;; *) LCD_BAUD="9600" ;; esac
 
 COLS="${LCD_SIZE%x*}"
 ROWS="${LCD_SIZE#*x}"

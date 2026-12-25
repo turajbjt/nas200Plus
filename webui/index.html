@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; form-action 'self'; base-uri 'none'; object-src 'none'">
 <title>NAS200+ Control</title>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -52,7 +53,7 @@
     <h2>Network</h2>
     <form id="net-form" onsubmit="saveNet(event)">
       <div class="row">
-        <label>Hostname <input name="hostname" id="f-host" maxlength="63"></label>
+        <label>Hostname <input name="hostname" id="f-host" maxlength="63" pattern="[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"></label>
         <label>Mode
           <select name="mode" id="f-mode">
             <option value="dhcp">DHCP (with static fallback)</option>
@@ -61,14 +62,14 @@
         </label>
       </div>
       <div class="row">
-        <label>IP Address <input name="ipaddr" id="f-ip"></label>
-        <label>Netmask <input name="netmask" id="f-mask"></label>
+        <label>IP Address <input name="ipaddr" id="f-ip" maxlength="15" pattern="([0-9]{1,3}\.){3}[0-9]{1,3}"></label>
+        <label>Netmask <input name="netmask" id="f-mask" maxlength="15" pattern="([0-9]{1,3}\.){3}[0-9]{1,3}"></label>
       </div>
       <div class="row">
-        <label>Gateway <input name="gateway" id="f-gw"></label>
-        <label>DNS <input name="dns" id="f-dns"></label>
+        <label>Gateway <input name="gateway" id="f-gw" maxlength="15" pattern="([0-9]{1,3}\.){3}[0-9]{1,3}"></label>
+        <label>DNS <input name="dns" id="f-dns" maxlength="15" pattern="([0-9]{1,3}\.){3}[0-9]{1,3}"></label>
       </div>
-      <label>NTP Server <input name="ntp" id="f-ntp"></label>
+      <label>NTP Server <input name="ntp" id="f-ntp" maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]"></label>
       <button type="submit">Save Network</button>
     </form>
   </section>
@@ -77,14 +78,14 @@
     <h2>SSH / SFTP &amp; Web Access</h2>
     <form id="ssh-form" onsubmit="saveSsh(event)">
       <label>Root Authorized Keys (Ed25519 recommended)
-        <textarea name="keys" id="f-keys" rows="4" placeholder="ssh-ed25519 AAAA..."></textarea>
+        <textarea name="keys" id="f-keys" rows="4" maxlength="32768" placeholder="ssh-ed25519 AAAA..."></textarea>
       </label>
       <div class="row">
         <label>New Root SSH Password
-          <input type="password" name="rootpass" id="f-rpass" placeholder="Leave blank to keep">
+          <input type="password" name="rootpass" id="f-rpass" minlength="4" maxlength="128" autocomplete="new-password" placeholder="Leave blank to keep">
         </label>
         <label>New Web Admin Password
-          <input type="password" name="webpass" id="f-wpass" placeholder="Leave blank to keep">
+          <input type="password" name="webpass" id="f-wpass" minlength="4" maxlength="128" autocomplete="new-password" placeholder="Leave blank to keep">
         </label>
       </div>
       <label class="inline">
@@ -99,7 +100,7 @@
     <div id="ntp-info" class="muted"></div>
     <form id="clock-form" class="mt" onsubmit="setClock(event)">
       <label>Manual UTC Clock (air-gapped LAN)
-        <input name="utc" id="f-utc" placeholder="YYYY-MM-DD HH:MM:SS">
+        <input name="utc" id="f-utc" maxlength="19" pattern="20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]) ([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]" placeholder="YYYY-MM-DD HH:MM:SS">
       </label>
       <div class="actions">
         <button type="button" class="secondary" onclick="fillBrowserUtc()">Use Browser UTC</button>
@@ -109,10 +110,10 @@
     </form>
     <form id="alert-form" class="mt" onsubmit="saveAlerts(event)">
       <div class="row">
-        <label>LAN SMTP Relay <input name="smtp" id="f-smtp" placeholder="mail.lan or 192.168.1.10"></label>
-        <label>Alert Recipient <input name="email" id="f-email" placeholder="admin@lan.local"></label>
+        <label>LAN SMTP Relay <input name="smtp" id="f-smtp" maxlength="128" placeholder="mail.lan or 192.168.1.10"></label>
+        <label>Alert Recipient <input name="email" id="f-email" maxlength="128" placeholder="admin@lan.local"></label>
       </div>
-      <label>From Address <input name="from" id="f-from" placeholder="nas200@local"></label>
+      <label>From Address <input name="from" id="f-from" maxlength="128" placeholder="nas200@local"></label>
       <div class="actions">
         <button type="submit">Save Alerts</button>
         <button type="button" class="secondary" onclick="doHealth('test_email')">Send Test Email</button>
@@ -153,8 +154,8 @@
         <label class="feat-item"><span><input type="checkbox" name="rsyncd" id="ft-rsyncd"> Rsync Daemon</span><span id="fb-rsyncd" class="badge">off</span></label>
       </div>
       <div class="row">
-        <label>Photos Root Directory <input name="photos_dir" id="ft-pdir" value="/srv/data/photos"></label>
-        <label>Music / Audio Root Directory <input name="audio_dir" id="ft-adir" value="/srv/data/music"></label>
+        <label>Photos Root Directory <input name="photos_dir" id="ft-pdir" maxlength="128" pattern="/srv/[A-Za-z0-9/_.-]+" value="/srv/data/photos"></label>
+        <label>Music / Audio Root Directory <input name="audio_dir" id="ft-adir" maxlength="128" pattern="/srv/[A-Za-z0-9/_.-]+" value="/srv/data/music"></label>
       </div>
       <div class="actions">
         <button type="submit">Save &amp; Apply Features</button>
@@ -212,10 +213,10 @@
     <h2>Download Manager (Headless Overnight)</h2>
     <p class="muted">Downloads stream directly to SATA storage (<code>/srv/data/downloads</code>) in the background and continue after closing your browser.</p>
     <form id="dl-form" class="mt" onsubmit="addDownload(event)">
-      <label>HTTP / HTTPS URL <input name="url" id="f-dl-url" placeholder="https://example.com/archive.iso" required></label>
+      <label>HTTP / HTTPS URL <input type="url" name="url" id="f-dl-url" maxlength="1024" pattern="https?://.*" placeholder="https://example.com/archive.iso" required></label>
       <div class="row">
-        <label>Save As (optional) <input name="filename" id="f-dl-name" placeholder="auto from URL"></label>
-        <label>Rate Limit KB/s (0 = max) <input type="number" name="limit" id="f-dl-limit" value="0" min="0"></label>
+        <label>Save As (optional) <input name="filename" id="f-dl-name" maxlength="128" placeholder="auto from URL"></label>
+        <label>Rate Limit KB/s (0 = max) <input type="number" name="limit" id="f-dl-limit" value="0" min="0" max="100000"></label>
       </div>
       <div class="actions">
         <button type="submit">Start Background Download</button>
@@ -231,8 +232,8 @@
     <form id="dlna-form" class="mt" onsubmit="saveDlna(event)">
       <label class="inline"><input type="checkbox" name="enable" id="f-dlna-en"> Enable MiniDLNA (UPnP-AV / DLNA on port 8200, zero transcoding)</label>
       <div class="row">
-        <label>Friendly Name <input name="name" id="f-dlna-name" placeholder="NAS200+ Media"></label>
-        <label>Media Directory <input name="dir" id="f-dlna-dir" placeholder="/srv/data/media"></label>
+        <label>Friendly Name <input name="name" id="f-dlna-name" maxlength="64" placeholder="NAS200+ Media"></label>
+        <label>Media Directory <input name="dir" id="f-dlna-dir" maxlength="128" pattern="/srv/[A-Za-z0-9/_.-]+" placeholder="/srv/data/media"></label>
       </div>
       <div class="actions">
         <button type="submit">Save &amp; Apply</button>
@@ -264,7 +265,7 @@
         </label>
       </div>
       <div class="row">
-        <label>Serial Device <input name="dev" id="f-lcd-dev" value="/dev/ttyUSB0"></label>
+        <label>Serial Device <input name="dev" id="f-lcd-dev" maxlength="16" pattern="/dev/tty(USB|ACM)[0-9]" value="/dev/ttyUSB0"></label>
         <label>Baud
           <select name="baud" id="f-lcd-baud">
             <option value="9600">9600</option>

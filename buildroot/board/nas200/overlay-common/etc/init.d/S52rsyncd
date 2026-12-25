@@ -7,6 +7,8 @@ FEATURE_RSYNCD="0"
 [ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 [ -r /cfg/config/services.conf ] && . /cfg/config/services.conf
 [ "${FEATURE_RSYNCD}" = "1" ] && RSYNCD_ENABLE="1"
+case "$RSYNCD_PORT" in ""|*[!0-9]*) RSYNCD_PORT="873" ;; esac
+[ "$RSYNCD_PORT" -ge 1 ] && [ "$RSYNCD_PORT" -le 65535 ] || RSYNCD_PORT="873"
 PIDFILE="/run/rsyncd.pid"
 
 case "${1:-}" in

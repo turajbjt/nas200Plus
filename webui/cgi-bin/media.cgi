@@ -34,13 +34,19 @@ PHOTOS_DIR="/srv/data/photos"
 AUDIO_DIR="/srv/data/music"
 [ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 
-KIND="$(get_qs_raw kind | tr -cd 'a-z')"
-REL="$(urldecode "$(get_qs_raw path)")"
+KIND="$(get_qs_raw kind | tr -cd 'a-z' | cut -c1-16)"
+REL="$(urldecode "$(get_qs_raw path)" | cut -c1-256)"
 
 send_err() {
     printf 'Status: %s\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src '\''none'\''\r\n\r\n%s\n' "$1" "$2"
     exit 0
 }
+
+case "$REL" in
+    ""|/*|-*|*..*|*\\*|*//*|*[!A-Za-z0-9._\ /+-]*)
+        send_err "400 Bad Request" "Invalid media path."
+        ;;
+esac
 
 case "$KIND" in
     photo)
@@ -57,9 +63,9 @@ case "$KIND" in
 esac
 
 case "$ROOT_DIR" in
-    /srv/*)
+    /srv/?*)
         case "$ROOT_DIR" in
-            *..*) send_err "400 Bad Request" "Invalid media root." ;;
+            */|*//*|*..*|/srv/.*|*[!A-Za-z0-9/_.-]*) send_err "400 Bad Request" "Invalid media root." ;;
         esac
         ;;
     *)

@@ -43,8 +43,9 @@ is_allowed_ext() {
 resolve_inside() {
     root_dir="$1"
     rel="${2:-}"
+    [ "${#rel}" -le 256 ] || return 1
     case "$rel" in
-        *..*|/*) return 1 ;;
+        *..*|/*|-*|*\\*|*//*|*[!A-Za-z0-9._\ /+-]*) return 1 ;;
     esac
     [ -d "$root_dir" ] || return 1
     root_real="$(realpath "$root_dir" 2>/dev/null)" || return 1
@@ -120,9 +121,16 @@ cmd_mkdir() {
     subdir="${2:-}"
     folder="${3:-}"
     root_dir="$(get_root "$kind")" || { echo "Invalid media kind" >&2; return 1; }
-    clean="$(printf '%s' "$folder" | tr -cd 'A-Za-z0-9 ._+-' | sed 's/^ *//; s/ *$//')"
+    [ "${#folder}" -le 128 ] || { echo "Folder name too long" >&2; return 1; }
+    case "$folder" in
+        ""|"."|".."|.*|-*|*..*|*/*|*\\*|*[!A-Za-z0-9._\ +-]*)
+            echo "Invalid folder name" >&2
+            return 1
+            ;;
+    esac
+    clean="$(printf '%s' "$folder" | sed 's/^ *//; s/ *$//')"
     case "$clean" in
-        ""|"."|".."|.*|*".."*) echo "Invalid folder name" >&2; return 1 ;;
+        ""|"."|".."|.*|-*|*".."*) echo "Invalid folder name" >&2; return 1 ;;
     esac
     parent="$(resolve_inside "$root_dir" "$subdir")" || { echo "Invalid parent folder" >&2; return 1; }
     mkdir -p "${parent}/${clean}" && echo "Created folder ${clean}"
@@ -133,7 +141,7 @@ cmd_delete() {
     rel="${2:-}"
     root_dir="$(get_root "$kind")" || { echo "Invalid media kind" >&2; return 1; }
     target="$(resolve_inside "$root_dir" "$rel")" || { echo "Invalid file path" >&2; return 1; }
-    [ -f "$target" ] || { echo "File not found" >&2; return 1; }
+    [ -f "$target" ] && [ ! -L "$target" ] || { echo "File not found" >&2; return 1; }
     is_allowed_ext "$kind" "$target" || { echo "Refusing to delete unsupported file type" >&2; return 1; }
     rm -f "$target" && echo "Deleted $(basename "$target")"
 }
@@ -143,10 +151,14 @@ cmd_save_upload() {
     subdir="${2:-}"
     fname="${3:-}"
     root_dir="$(get_root "$kind")" || { echo "Invalid media kind" >&2; return 1; }
-    clean="$(printf '%s' "$fname" | sed 's|.*/||' | tr -cd 'A-Za-z0-9._ -')"
-    case "$clean" in
-        ""|"."|".."|.*) echo "Invalid filename" >&2; return 1 ;;
+    [ "${#fname}" -le 128 ] || { echo "Filename too long" >&2; return 1; }
+    case "$fname" in
+        ""|"."|".."|.*|-*|*..*|*/*|*\\*|*[!A-Za-z0-9._\ +-]*)
+            echo "Invalid filename" >&2
+            return 1
+            ;;
     esac
+    clean="$fname"
     is_allowed_ext "$kind" "$clean" || { echo "Unsupported file type for ${kind}" >&2; return 1; }
     parent="$(resolve_inside "$root_dir" "$subdir")" || { echo "Invalid destination folder" >&2; return 1; }
     dest="${parent}/${clean}"
