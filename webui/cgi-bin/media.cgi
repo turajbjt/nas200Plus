@@ -37,30 +37,36 @@ AUDIO_DIR="/srv/data/music"
 KIND="$(get_qs_raw kind | tr -cd 'a-z')"
 REL="$(urldecode "$(get_qs_raw path)")"
 
+send_err() {
+    printf 'Status: %s\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src '\''none'\''\r\n\r\n%s\n' "$1" "$2"
+    exit 0
+}
+
 case "$KIND" in
     photo)
-        if [ "$FEATURE_PHOTOS" != "1" ]; then
-            printf 'Status: 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nWeb Photo Viewer is disabled.\n'
-            exit 0
-        fi
+        [ "$FEATURE_PHOTOS" = "1" ] || send_err "403 Forbidden" "Web Photo Viewer is disabled."
         ROOT_DIR="$PHOTOS_DIR"
         ;;
     audio)
-        if [ "$FEATURE_AUDIO" != "1" ]; then
-            printf 'Status: 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nWeb Audio Streamer is disabled.\n'
-            exit 0
-        fi
+        [ "$FEATURE_AUDIO" = "1" ] || send_err "403 Forbidden" "Web Audio Streamer is disabled."
         ROOT_DIR="$AUDIO_DIR"
         ;;
     *)
-        printf 'Status: 400 Bad Request\r\nContent-Type: text/plain\r\n\r\nInvalid media kind.\n'
-        exit 0
+        send_err "400 Bad Request" "Invalid media kind."
         ;;
 esac
 
-if [ ! -x /usr/sbin/nas200-stream ]; then
-    printf 'Status: 503 Service Unavailable\r\nContent-Type: text/plain\r\n\r\nnas200-stream helper missing.\n'
-    exit 0
-fi
+case "$ROOT_DIR" in
+    /srv/*)
+        case "$ROOT_DIR" in
+            *..*) send_err "400 Bad Request" "Invalid media root." ;;
+        esac
+        ;;
+    *)
+        send_err "400 Bad Request" "Invalid media root."
+        ;;
+esac
+
+[ -x /usr/sbin/nas200-stream ] || send_err "503 Service Unavailable" "nas200-stream helper missing."
 
 exec /usr/sbin/nas200-stream "$KIND" "$ROOT_DIR" "$REL"

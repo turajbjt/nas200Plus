@@ -9,9 +9,11 @@ remount_cfg() {
 
 start_ssh() {
     mkdir -p /run/dropbear
+    chmod 700 /run/dropbear
     if [ ! -f /cfg/ssh/dropbear_ed25519_host_key ]; then
         remount_cfg rw
         mkdir -p /cfg/ssh
+        chmod 700 /cfg/ssh
         dropbearkey -t ed25519 -f /cfg/ssh/dropbear_ed25519_host_key >/dev/null 2>&1 || true
         chmod 600 /cfg/ssh/dropbear_ed25519_host_key 2>/dev/null || true
         sync

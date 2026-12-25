@@ -1,5 +1,8 @@
 name: NAS200+ Firmware CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [master, main]
@@ -12,6 +15,10 @@ on:
         description: "Run full Buildroot Docker build + QEMU i486/32MB verification"
         type: boolean
         default: true
+      publish_release:
+        description: "Publish a downloadable GitHub Release for VERSION"
+        type: boolean
+        default: false
 
 jobs:
   lint-and-unit:
@@ -45,24 +52,38 @@ jobs:
         run: |
           python3 -c "import pathlib, re, subprocess; js = re.search(r'<script>(.*)</script>', pathlib.Path('webui/index.html').read_text(), re.S).group(1); subprocess.run(['node', '--check'], input=js, text=True, check=True)"
 
-      - name: Compile nas200-tools host warning check (-Wall -Wextra -Werror)
+      - name: Compile nas200-tools host hardened check (-Wall -Wextra -Werror)
         run: |
           make -C buildroot/package/nas200-tools/src \
-            CC=gcc CFLAGS="-Os -Wall -Wextra -Werror" all
+            CC=gcc CFLAGS="-O2 -D_FORTIFY_SOURCE=3 -fstack-protector-strong -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Wformat=2 -Wshadow" all
           make -C buildroot/package/nas200-tools/src clean
 
   build-and-qemu:
-    name: Build Tier 3 Firmware & Live QEMU E2E
+    name: Build Tier 3 Firmware, QEMU E2E & Release
     needs: lint-and-unit
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: (github.event_name == 'workflow_dispatch' && inputs.full_build) || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
+
+      - name: Resolve firmware version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(tr -d '[:space:]' < VERSION)"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          echo "Building NAS200+ version ${VER} (tag v${VER})"
 
       - name: Install host QEMU & disk tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs fdisk util-linux openssh-client curl
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs fdisk util-linux openssh-client curl xz-utils
 
       - name: Cache Buildroot downloads
         uses: actions/cache@v6
@@ -75,14 +96,74 @@ jobs:
         run: make docker
 
       - name: Build Flash Rescue & USB A/B images
-        run: make all
+        run: make all VERSION="${{ steps.ver.outputs.version }}"
 
       - name: Run 5-stage QEMU i486/32MB verification suite
-        run: make test-qemu
+        run: make test-qemu VERSION="${{ steps.ver.outputs.version }}"
 
-      - name: Upload release artifacts
+      - name: Package compressed release bundle & SHA256SUMS
+        run: make release-bundle VERSION="${{ steps.ver.outputs.version }}"
+
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: nas200-plus-firmware
-          path: out/release/*
+          name: nas200-plus-firmware-v${{ steps.ver.outputs.version }}
+          path: |
+            out/release/nas200-factory-v${{ steps.ver.outputs.version }}.bin
+            out/release/nas200-flash-ota-v${{ steps.ver.outputs.version }}.tar.gz
+            out/release/nas200-usb-disk-v${{ steps.ver.outputs.version }}.img.xz
+            out/release/nas200-usb-ota-v${{ steps.ver.outputs.version }}.tar.gz
+            out/release/SHA256SUMS.txt
           retention-days: 14
+
+      - name: Publish downloadable GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          cat > /tmp/release-notes.md <<EOF
+          > **BETA Firmware — Private Trusted LAN Only.** Back up SATA data first and keep a 3.3V USB-to-TTL serial adapter (\`38400 8N1\`) handy before flashing physical hardware for the first time. See [docs/INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/INSTALL.md) and [docs/RECOVERY.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/RECOVERY.md).
+
+          All images in this release passed automated unit checks, hardened C compilation, and the full **5-stage QEMU \`-cpu 486 -m 32\`** verification suite (USB Slot A boot, SSH/SCP/SFTP/Web UI, Atomic A/B OTA Slot A→B, automatic A/B rollback, and Flash Rescue fallback).
+
+          ## Which File Should I Download?
+
+          | File | Purpose |
+          | :--- | :--- |
+          | \`nas200-factory-v${VER}.bin\` | **First-time install** from stock Linksys NAS200 firmware (upload in stock Web UI *Administration → Firmware Upgrade* or RedBoot). |
+          | \`nas200-usb-disk-v${VER}.img.xz\` | **First-time install** — write to a \`>= 1 GB\` USB drive using Raspberry Pi Imager, Balena Etcher, or \`xzcat \| sudo dd\`. |
+          | \`nas200-usb-ota-v${VER}.tar.gz\` | **Upgrade existing NAS200+** — upload in NAS200+ Web UI under **Firmware Update (Atomic A/B)** and reboot. |
+          | \`nas200-flash-ota-v${VER}.tar.gz\` | **Optional** — update internal Flash Rescue (\`mtd0\`+\`mtd1\` only; RedBoot \`mtd3\` is never modified). |
+          | \`SHA256SUMS.txt\` | Verify download integrity (\`sha256sum -c --ignore-missing SHA256SUMS.txt\`). |
+
+          ## Quick Install (From Stock Linksys NAS200)
+          1. **Prepare a \`>= 1 GB\` USB drive:** Flash \`nas200-usb-disk-v${VER}.img.xz\` directly with **Raspberry Pi Imager** / **Balena Etcher** (Windows/macOS/Linux), or on Linux run:
+             \`\`\`bash
+             xzcat nas200-usb-disk-v${VER}.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+             \`\`\`
+          2. **Flash internal rescue image (once):** In the stock Linksys NAS200 Web UI (**Administration → Firmware Upgrade**), upload \`nas200-factory-v${VER}.bin\` and wait for reboot.
+          3. **Boot & set up:** Plug the USB drive into a rear USB port, power on, browse to \`http://nas200.local/\` (fallback \`http://192.168.1.200/\`), log in with **\`admin\` / \`nas200\`**, and follow the 5-step Setup Wizard.
+
+          ## Quick Upgrade (Existing NAS200+)
+          1. Open the NAS200+ Web UI (\`http://nas200.local/\`) → **Firmware Update (Atomic A/B)**.
+          2. Choose **USB OS Slot A/B (Recommended)**, upload \`nas200-usb-ota-v${VER}.tar.gz\`, and click **Reboot**.
+
+          Full instructions & changelog: [docs/INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/INSTALL.md) · [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CHANGELOG.md)
+          EOF
+
+          ASSETS=(
+            "out/release/nas200-factory-v${VER}.bin"
+            "out/release/nas200-flash-ota-v${VER}.tar.gz"
+            "out/release/nas200-usb-disk-v${VER}.img.xz"
+            "out/release/nas200-usb-ota-v${VER}.tar.gz"
+            "out/release/SHA256SUMS.txt"
+          )
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "NAS200+ ${TAG} (Beta)" --notes-file /tmp/release-notes.md --latest
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${TAG}" "${ASSETS[@]}" --title "NAS200+ ${TAG} (Beta)" --notes-file /tmp/release-notes.md --latest
+          fi

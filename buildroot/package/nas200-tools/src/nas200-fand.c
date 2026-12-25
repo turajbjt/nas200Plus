@@ -4,6 +4,8 @@
  * skips USB OS stick so SATA drive LEDs & idle detection stay accurate).
  */
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -11,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
 #include <syslog.h>
 #include <unistd.h>
 
@@ -33,7 +36,15 @@ static int read_conf_int(const char *key, int defval)
 		return defval;
 	while (fgets(line, sizeof(line), f)) {
 		if (strncmp(line, key, klen) == 0 && line[klen] == '=') {
-			val = atoi(line + klen + 1);
+			const char *p = line + klen + 1;
+			char *endptr = NULL;
+			long parsed;
+			if (*p == '"' || *p == '\'')
+				p++;
+			errno = 0;
+			parsed = strtol(p, &endptr, 10);
+			if (errno == 0 && endptr != p && parsed >= INT_MIN && parsed <= INT_MAX)
+				val = (int)parsed;
 			break;
 		}
 	}
@@ -47,15 +58,21 @@ static int file_exists(const char *path)
 	return stat(path, &st) == 0;
 }
 
+static int cmp_disk(const void *a, const void *b)
+{
+	return strcmp((const char *)a, (const char *)b);
+}
+
 static int find_sata_disks(char disks[2][32])
 {
 	DIR *dir = opendir("/sys/block");
 	struct dirent *de;
-	int count = 0;
+	char found[8][32];
+	int total = 0;
 
 	if (!dir)
 		return 0;
-	while ((de = readdir(dir)) != NULL && count < 2) {
+	while ((de = readdir(dir)) != NULL && total < 8) {
 		char sys_path[64], resolved[PATH_MAX], dev_path[32];
 		if (strncmp(de->d_name, "sd", 2) != 0 || strlen(de->d_name) > 15)
 			continue;
@@ -67,30 +84,64 @@ static int find_sata_disks(char disks[2][32])
 		snprintf(dev_path, sizeof(dev_path), "/dev/%.15s", de->d_name);
 		if (!file_exists(dev_path))
 			continue;
-		snprintf(disks[count], 32, "%.31s", dev_path);
-		count++;
+		snprintf(found[total], sizeof(found[total]), "%.31s", dev_path);
+		total++;
 	}
 	closedir(dir);
+
+	if (total > 1)
+		qsort(found, (size_t)total, sizeof(found[0]), cmp_disk);
+
+	int count = total > 2 ? 2 : total;
+	for (int i = 0; i < count; i++)
+		snprintf(disks[i], 32, "%s", found[i]);
 	return count;
 }
 
 static int disk_is_active(const char *dev)
 {
-	char cmd[128], buf[128];
-	FILE *p;
+	int pfd[2];
+	pid_t pid;
+	char buf[256];
 	int active = 0;
 
 	if (!file_exists(dev))
 		return 0;
-	snprintf(cmd, sizeof(cmd), "/sbin/hdparm -C %s 2>/dev/null", dev);
-	p = popen(cmd, "r");
-	if (!p)
+	if (pipe(pfd) != 0)
 		return 1;
-	while (fgets(buf, sizeof(buf), p)) {
-		if (strstr(buf, "active") != NULL)
-			active = 1;
+
+	pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		return 1;
 	}
-	pclose(p);
+	if (pid == 0) {
+		int devnull = open("/dev/null", O_WRONLY);
+		close(pfd[0]);
+		dup2(pfd[1], STDOUT_FILENO);
+		close(pfd[1]);
+		if (devnull >= 0) {
+			dup2(devnull, STDERR_FILENO);
+			close(devnull);
+		}
+		execl("/sbin/hdparm", "hdparm", "-C", dev, (char *)NULL);
+		_exit(127);
+	}
+
+	close(pfd[1]);
+	FILE *f = fdopen(pfd[0], "r");
+	if (f) {
+		while (fgets(buf, sizeof(buf), f)) {
+			if (strstr(buf, "active") != NULL)
+				active = 1;
+		}
+		fclose(f);
+	} else {
+		close(pfd[0]);
+	}
+	while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+		;
 	return active;
 }
 
@@ -112,7 +163,7 @@ static int check_disk_full(int threshold_pct)
 			continue;
 		if (strncmp(mnt, "/srv/", 5) != 0)
 			continue;
-		if (statvfs(mnt, &st) == 0 && st.f_blocks > 0) {
+		if (statvfs(mnt, &st) == 0 && st.f_blocks > 0 && st.f_blocks >= st.f_bfree) {
 			unsigned long long used = st.f_blocks - st.f_bfree;
 			int pct = (int)((used * 100ULL) / st.f_blocks);
 			if (pct >= threshold_pct)
@@ -125,21 +176,34 @@ static int check_disk_full(int threshold_pct)
 
 static void ctl(const char *arg)
 {
-	char cmd[96];
-	int rc;
-	snprintf(cmd, sizeof(cmd), "/usr/bin/nas200-ctl %s >/dev/null 2>&1", arg);
-	rc = system(cmd);
-	(void)rc;
+	pid_t pid = fork();
+	if (pid < 0)
+		return;
+	if (pid == 0) {
+		int devnull = open("/dev/null", O_WRONLY);
+		if (devnull >= 0) {
+			dup2(devnull, STDOUT_FILENO);
+			dup2(devnull, STDERR_FILENO);
+			close(devnull);
+		}
+		execl("/usr/bin/nas200-ctl", "nas200-ctl", arg, (char *)NULL);
+		_exit(127);
+	}
+	while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+		;
 }
 
 int main(void)
 {
 	int idle_minutes = 0;
 	int fan_state = 1;
+	struct sigaction sa;
 
 	openlog("nas200-fand", LOG_PID, LOG_DAEMON);
-	signal(SIGTERM, handle_sig);
-	signal(SIGINT, handle_sig);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = handle_sig;
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
 
 	ctl("fan_on");
 

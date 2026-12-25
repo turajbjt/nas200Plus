@@ -9,7 +9,11 @@ STATE_DIR="/run/nas200-dl"
 mkdir -p "$STATE_DIR"
 
 json_esc() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r//g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
+    printf '%s' "$1" | tr -d '\000-\010\013-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
+}
+
+file_size() {
+    stat -c %s "$1" 2>/dev/null || ls -ln "$1" 2>/dev/null | awk '{print $5}'
 }
 
 find_download_dir() {
@@ -33,9 +37,10 @@ validate_url() {
         *) return 1 ;;
     esac
     case "$url" in
-        *[[:space:]]*|*\"*|*\'*|*\`*|*\$*|*\;*|*\|*) return 1 ;;
+        *[[:space:]]*|*\"*|*\'*|*\`*|*\$*|*\;*|*\|*|*\&*|*\\*|*\<*|*\>*|*\(*|*\)*) return 1 ;;
     esac
-    return 0
+    cleaned="$(printf '%s' "$url" | tr -cd '\041-\176')"
+    [ "$cleaned" = "$url" ]
 }
 
 sanitize_filename() {
@@ -72,14 +77,25 @@ cmd_add() {
 
     id="$(date -u +%s)-$$"
     meta="${STATE_DIR}/${id}.meta"
+    pidf="${STATE_DIR}/${id}.pid"
     logf="${STATE_DIR}/${id}.log"
+
+    # Write metadata BEFORE spawning background worker so fast failures cannot race sed -i
+    cat > "$meta" <<EOF
+ID=${id}
+STATUS=downloading
+STARTED=$(date -u '+%Y-%m-%d %H:%M UTC')
+FILE=${dest}
+URL=${url}
+EOF
 
     if command -v curl >/dev/null 2>&1; then
         limit_arg=""
         [ "$limit_kb" -gt 0 ] && limit_arg="--limit-rate ${limit_kb}k"
         (
+            # Restrict protocols & redirects strictly to HTTP/HTTPS (blocks file://, ftp://, etc.)
             # shellcheck disable=SC2086
-            if curl -fsSL -C - --retry 3 --connect-timeout 30 $limit_arg -o "$dest" "$url" >"$logf" 2>&1; then
+            if curl -fsSL --proto =http,https --proto-redir =http,https --max-redirs 5 -C - --retry 3 --connect-timeout 30 $limit_arg -o "$dest" -- "$url" >"$logf" 2>&1; then
                 sed -i 's/^STATUS=.*/STATUS=done/' "$meta" 2>/dev/null || true
             else
                 if [ -f "$meta" ] && grep -q '^STATUS=cancelled$' "$meta" 2>/dev/null; then
@@ -91,34 +107,34 @@ cmd_add() {
         pid=$!
     elif command -v wget >/dev/null 2>&1; then
         (
-            if wget -q -c -O "$dest" "$url" >"$logf" 2>&1; then
+            if wget -q -c -O "$dest" -- "$url" >"$logf" 2>&1; then
                 sed -i 's/^STATUS=.*/STATUS=done/' "$meta" 2>/dev/null || true
             else
+                if [ -f "$meta" ] && grep -q '^STATUS=cancelled$' "$meta" 2>/dev/null; then
+                    exit 0
+                fi
                 sed -i 's/^STATUS=.*/STATUS=failed/' "$meta" 2>/dev/null || true
             fi
         ) </dev/null >/dev/null 2>&1 &
         pid=$!
     else
+        rm -f "$meta"
         echo "Neither curl nor wget is installed." >&2
         return 1
     fi
 
-    cat > "$meta" <<EOF
-ID=${id}
-PID=${pid}
-STATUS=downloading
-STARTED=$(date -u '+%Y-%m-%d %H:%M UTC')
-FILE=${dest}
-URL=${url}
-EOF
+    printf '%s\n' "$pid" > "$pidf"
     echo "Started background download #${id} -> ${dest}"
 }
 
 cmd_cancel() {
     id="$(printf '%s' "${1:-}" | tr -cd '0-9-')"
     meta="${STATE_DIR}/${id}.meta"
+    pidf="${STATE_DIR}/${id}.pid"
     [ -r "$meta" ] || { echo "Job not found: $id" >&2; return 1; }
-    pid="$(sed -n 's/^PID=//p' "$meta" | head -n 1)"
+    pid=""
+    [ -r "$pidf" ] && pid="$(tr -cd '0-9' < "$pidf")"
+    [ -n "$pid" ] || pid="$(sed -n 's/^PID=//p' "$meta" | head -n 1 | tr -cd '0-9')"
     sed -i 's/^STATUS=.*/STATUS=cancelled/' "$meta" 2>/dev/null || true
     if [ -n "$pid" ]; then
         kill "$pid" 2>/dev/null || true
@@ -136,7 +152,7 @@ cmd_clear() {
         st="$(sed -n 's/^STATUS=//p' "$meta" | head -n 1)"
         if [ "$st" != "downloading" ]; then
             id="${meta%.meta}"
-            rm -f "$meta" "${id}.log"
+            rm -f "$meta" "${id}.pid" "${id}.log"
         fi
     done
     echo "Cleared finished download history."
@@ -148,7 +164,10 @@ cmd_json() {
     for meta in "${STATE_DIR}"/*.meta; do
         [ -r "$meta" ] || continue
         id="$(sed -n 's/^ID=//p' "$meta" | head -n 1)"
-        pid="$(sed -n 's/^PID=//p' "$meta" | head -n 1)"
+        pidf="${STATE_DIR}/${id}.pid"
+        pid=""
+        [ -r "$pidf" ] && pid="$(tr -cd '0-9' < "$pidf")"
+        [ -n "$pid" ] || pid="$(sed -n 's/^PID=//p' "$meta" | head -n 1 | tr -cd '0-9')"
         st="$(sed -n 's/^STATUS=//p' "$meta" | head -n 1)"
         started="$(sed -n 's/^STARTED=//p' "$meta" | head -n 1)"
         file="$(sed -n 's/^FILE=//p' "$meta" | head -n 1)"
@@ -156,12 +175,13 @@ cmd_json() {
 
         # Detect unexpectedly exited worker
         if [ "$st" = "downloading" ] && [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
-            st="done"
+            st="stopped"
         fi
 
         bytes=0
         if [ -f "$file" ]; then
-            bytes="$(wc -c < "$file" 2>/dev/null | tr -d ' ' || echo 0)"
+            bytes="$(file_size "$file")"
+            case "$bytes" in ""|*[!0-9]*) bytes=0 ;; esac
         fi
         mb="$(awk -v b="$bytes" 'BEGIN {printf "%.2f", b / 1048576}')"
 

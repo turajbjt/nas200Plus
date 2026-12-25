@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,7 @@ static void send_err(const char *status, const char *msg)
 	       "Content-Type: text/plain; charset=utf-8\r\n"
 	       "Cache-Control: no-store\r\n"
 	       "X-Content-Type-Options: nosniff\r\n"
+	       "Content-Security-Policy: default-src 'none'\r\n"
 	       "\r\n%s\n",
 	       status, msg);
 }
@@ -91,8 +93,11 @@ static int parse_range(const char *hdr, off_t total, off_t *out_start, off_t *ou
 
 	if (dash == p) {
 		/* Suffix range: bytes=-N */
+		if (!isdigit((unsigned char)dash[1]))
+			return -1;
+		errno = 0;
 		long long suffix = strtoll(dash + 1, &endptr, 10);
-		if (!endptr || *endptr != '\0' || suffix <= 0)
+		if (errno == ERANGE || !endptr || *endptr != '\0' || suffix <= 0)
 			return -1;
 		if (suffix > (long long)total)
 			suffix = (long long)total;
@@ -101,15 +106,23 @@ static int parse_range(const char *hdr, off_t total, off_t *out_start, off_t *ou
 		return 1;
 	}
 
+	if (!isdigit((unsigned char)*p))
+		return -1;
+	errno = 0;
 	start = strtoll(p, &endptr, 10);
-	if (endptr != dash || start < 0 || start >= (long long)total)
+	if (errno == ERANGE || endptr != dash || start < 0 || start >= (long long)total)
 		return -1;
 
 	if (dash[1] == '\0') {
 		end = (long long)total - 1;
 	} else {
+		if (!isdigit((unsigned char)dash[1]))
+			return -1;
+		errno = 0;
 		end = strtoll(dash + 1, &endptr, 10);
-		if (!endptr || *endptr != '\0' || end < start)
+		if (errno == ERANGE)
+			end = (long long)total - 1;
+		else if (!endptr || *endptr != '\0' || end < start)
 			return -1;
 		if (end >= (long long)total)
 			end = (long long)total - 1;
@@ -129,6 +142,8 @@ int main(int argc, char **argv)
 	int fd, has_range = 0;
 	off_t start = 0, end = 0, remaining;
 	unsigned char buf[32768];
+
+	signal(SIGPIPE, SIG_IGN);
 
 	if (argc != 4) {
 		send_err("400 Bad Request", "Usage: nas200-stream <photo|audio> <root_dir> <rel_path>");
@@ -174,7 +189,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
-	fd = open(target_real, O_RDONLY);
+	fd = open(target_real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
 		send_err("404 Not Found", "Cannot open file");
 		return 0;
@@ -192,7 +207,9 @@ int main(int argc, char **argv)
 			close(fd);
 			printf("Status: 416 Range Not Satisfiable\r\n"
 			       "Content-Range: bytes */%lld\r\n"
-			       "Content-Length: 0\r\n\r\n",
+			       "Content-Length: 0\r\n"
+			       "Cache-Control: no-store\r\n"
+			       "X-Content-Type-Options: nosniff\r\n\r\n",
 			       (long long)st.st_size);
 			return 0;
 		}

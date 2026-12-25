@@ -17,6 +17,27 @@ All legacy 2006–2008 bloat and insecure daemons (Samba 3.0, bftpd, TwonkyMedia
 
 ---
 
+## Download Prebuilt Firmware (Ready to Flash)
+
+> **[Download Latest Release (GitHub Releases)](https://github.com/turajbjt/nas200Plus/releases/latest)** — Prebuilt, SHA-256 checksummed, and QEMU i486/32 MB verified images are published automatically for every release.
+
+| File | What It's For |
+| :--- | :--- |
+| **`nas200-factory-v<VER>.bin`** (8.0 MiB) | **First-time install** from stock Linksys NAS200 firmware (upload via stock Web UI *Administration → Firmware Upgrade* or RedBoot). |
+| **`nas200-usb-disk-v<VER>.img.xz`** (~20–35 MiB) | **First-time install** — flash to a `>= 1 GB` USB drive with Raspberry Pi Imager, Balena Etcher, or `xzcat ... \| sudo dd`. |
+| **`nas200-usb-ota-v<VER>.tar.gz`** (~18 MiB) | **Upgrade existing NAS200+** — upload in the NAS200+ Web UI under **Firmware Update (Atomic A/B)** and reboot. |
+| **`nas200-flash-ota-v<VER>.tar.gz`** (~4.6 MiB) | **Optional** — updates internal Flash Rescue (`mtd0` + `mtd1` only; never touches RedBoot `mtd3`). |
+| **`SHA256SUMS.txt`** | Verify download integrity before flashing (`sha256sum -c --ignore-missing SHA256SUMS.txt`). |
+
+### Quick Install Summary
+1. **Write the USB drive:** Flash `nas200-usb-disk-v<VER>.img.xz` to a `>= 1 GB` USB drive using **Raspberry Pi Imager** / **Balena Etcher** (Windows/macOS/Linux) or `xzcat nas200-usb-disk-v<VER>.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync`.
+2. **Flash internal rescue image (once):** Upload `nas200-factory-v<VER>.bin` via the stock Linksys NAS200 Web UI (**Administration → Firmware Upgrade**) — or test RAM-boot via RedBoot first ([docs/RECOVERY.md](docs/RECOVERY.md)).
+3. **Boot & set up:** Plug the USB drive into a rear USB port, power on, open **`http://nas200.local/`** (fallback `http://192.168.1.200/`), sign in with **`admin` / `nas200`**, and complete the built-in **5-Step Setup Wizard**.
+
+For full step-by-step instructions (Windows, macOS, Linux, checksum verification, and Atomic A/B upgrades), see **[docs/INSTALL.md](docs/INSTALL.md)**.
+
+---
+
 ## Key Features
 
 * **Modern LTS Kernel & Platform Support on 486SX Silicon:** **Linux 6.12 LTS** with native `CONFIG_M486SX`, `CONFIG_MATH_EMULATION`, `CONFIG_X86_RDC321X`, RedBoot `0x0201` legacy boot-protocol fixup (`head_32.S`), `arch/x86/platform/nas200` (PCI IRQ routing, 4-partition NOR flash with read-only RedBoot, `leds-gpio` front-panel LEDs/fan/buzzer, IRQ button inputs, Seiko S-35390A I²C RTC, hardware `pm_power_off`), `CONFIG_R6040`, `CONFIG_RDC321X_WDT`, and 16 MiB ZRAM swap.
@@ -89,8 +110,11 @@ All legacy 2006–2008 bloat and insecure daemons (Samba 3.0, bftpd, TwonkyMedia
 make docker
 
 # Build both Flash Rescue (.bin + flash OTA) and Tier 3 USB A/B OS (.img + USB OTA)
-# Default version is read from VERSION (currently 0.5.0)
+# Default version is read from VERSION (currently 0.5.1)
 make all
+
+# Optional: also compress USB image (.img.xz) and write SHA256SUMS.txt for publishing
+make release-bundle
 
 # Optional: build a lean USB OS omitting heavy optional packages at compile time
 # make usb MINIMAL=1
@@ -121,13 +145,17 @@ make test-qemu   # Boots Linux 6.12 in QEMU (-cpu 486 -m 32) and tests all 5 Tie
 ### 1. Prepare the Tier 3 USB OS Drive
 Use a reliable USB 2.0/3.0 flash drive (`>= 1 GB`, industrial/high-endurance recommended):
 ```bash
+# If using the prebuilt .img.xz from GitHub Releases:
+xzcat nas200-usb-disk-v<VER>.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+
+# Or if using a locally built uncompressed .img from out/release/:
 # Replace /dev/sdX with your USB drive (verify with lsblk first!)
-sudo dd if=out/release/nas200-usb-disk-v0.3.0.img of=/dev/sdX bs=4M status=progress conv=fsync
+sudo dd if=out/release/nas200-usb-disk-v<VER>.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
-*(Optional: pre-seed your SSH public key directly when generating the USB image via `python3 tools/mkusb.py disk --rootfs out/usb/images/rootfs.squashfs --version 0.3.0 --ssh-key ~/.ssh/id_ed25519.pub --output out/release/nas200-usb-disk.img`.)*
+*(Optional: pre-seed your SSH public key directly when generating the USB image via `python3 tools/mkusb.py disk --rootfs out/usb/images/rootfs.squashfs --version <VER> --ssh-key ~/.ssh/id_ed25519.pub --output out/release/nas200-usb-disk.img`.)*
 
 ### 2. Flash Internal Rescue Firmware (Once per Device)
-* After validating RAM-boot on your bench unit ([docs/RECOVERY.md](docs/RECOVERY.md)), flash `nas200-factory-v0.3.0.bin` via stock firmware upgrade or RedBoot (never overwrite `mtd3` RedBoot).
+* After validating RAM-boot on your bench unit ([docs/RECOVERY.md](docs/RECOVERY.md)), flash `nas200-factory-v<VER>.bin` via stock firmware upgrade or RedBoot (never overwrite `mtd3` RedBoot).
 * Plug the prepared USB drive into either rear USB port and power on.
 * The NAS200 obtains an IP via DHCP (falling back to `192.168.1.200/24` if DHCP is unavailable) and automatically uses its unique factory MAC address read from `mtd3`.
 
@@ -150,8 +178,8 @@ Once deployed, internal NOR flash does not need to be touched for routine OS or 
   ```bash
   # Stage directly on the 128 MiB USB /cfg partition (never 32 MB RAM /tmp)
   ssh root@<nas-ip> "mount -o remount,rw /cfg && mkdir -p /cfg/tmp"
-  scp out/release/nas200-usb-ota-v0.3.0.tar.gz root@<nas-ip>:/cfg/tmp/
-  ssh root@<nas-ip> "nas200-update usb /cfg/tmp/nas200-usb-ota-v0.3.0.tar.gz && rm -rf /cfg/tmp && reboot"
+  scp out/release/nas200-usb-ota-v<VER>.tar.gz root@<nas-ip>:/cfg/tmp/
+  ssh root@<nas-ip> "nas200-update usb /cfg/tmp/nas200-usb-ota-v<VER>.tar.gz && rm -rf /cfg/tmp && reboot"
   ```
 * `nas200-update` verifies SHA-256 **before** writing and reads back SHA-256 **after** writing to the inactive slot (`A` or `B`). On reboot, `S99bootconfirm` promotes the new slot once Dropbear and services are healthy; if the new slot fails to confirm within 2 attempts, `nas200-preinit` automatically rolls back to the previous working slot.
 
@@ -159,6 +187,7 @@ Once deployed, internal NOR flash does not need to be touched for routine OS or 
 
 ## Documentation
 
+* [docs/INSTALL.md](docs/INSTALL.md) — **Download & step-by-step installation guide** (pre-built GitHub Releases, Windows/macOS/Linux USB flashing, stock Web UI upgrade, and Atomic A/B OTA updates).
 * [CHANGELOG.md](CHANGELOG.md) — Version history and release notes.
 * [docs/WEBUI.md](docs/WEBUI.md) — Complete Web Management UI guide (system/telemetry, storage/RAID, network, SSH/SFTP, clock & alerts, atomic A/B OTA, download manager, MiniDLNA, USB/LCD, diagnostics).
 * [docs/CLI.md](docs/CLI.md) — Essential CLI command reference (`nas200-*` tools, init services, opt-in NFSv3/`rsyncd`, `/cfg` management, SMART/RAID, monitoring, and custom hooks).

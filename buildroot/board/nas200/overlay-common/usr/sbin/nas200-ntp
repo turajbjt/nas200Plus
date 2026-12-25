@@ -91,27 +91,33 @@ case "${1:-}" in
             echo "DISABLED|NTP sync disabled." > "$STATUS_FILE"
             exit 0
         fi
-        if wait_for_network 8; then
-            step_sync || true
-        else
-            printf 'WAITING|Waiting for network/DHCP lease at boot...\n' > "$STATUS_FILE"
-        fi
-        start_daemon
+        (
+            flock -w 15 9 || exit 0
+            if wait_for_network 8; then
+                step_sync || true
+            else
+                printf 'WAITING|Waiting for network/DHCP lease at boot...\n' > "$STATUS_FILE"
+            fi
+            start_daemon
+        ) 9>"$LOCK_FILE"
         ;;
     sync)
         if [ "${NTP_ENABLE:-1}" != "1" ]; then
             echo "NTP sync is disabled."
             exit 1
         fi
-        wait_for_network 5 || true
-        if step_sync; then
-            start_daemon
-            echo "Clock synchronized: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-        else
-            start_daemon
-            echo "NTP sync timed out; background ntpd running."
-            exit 1
-        fi
+        (
+            flock -w 15 9 || { echo "NTP sync already in progress."; exit 1; }
+            wait_for_network 5 || true
+            if step_sync; then
+                start_daemon
+                echo "Clock synchronized: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            else
+                start_daemon
+                echo "NTP sync timed out; background ntpd running."
+                exit 1
+            fi
+        ) 9>"$LOCK_FILE"
         ;;
     dhcp-up)
         [ "${NTP_ENABLE:-1}" = "1" ] || exit 0

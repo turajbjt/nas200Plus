@@ -19,12 +19,16 @@ NEVER touch mtd3 (RedBoot).
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import pathlib
+import re
 import sys
 import tarfile
-import io
+
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")
 
 FLASH_SIZE = 0x800000          # 8 MB
 KERNEL_OFFSET = 0x000000
@@ -58,7 +62,8 @@ def build_pid_block(pid_path: pathlib.Path) -> bytes:
     if len(payload) != 0x38:
         raise ValueError(f"Decoded PID payload must be 56 bytes, got {len(payload)}")
     block = SERCOMM_TAG + payload + SERCOMM_TAG
-    assert len(block) == PID_LEN
+    if len(block) != PID_LEN:
+        raise ValueError(f"PID block length mismatch: {len(block)} != {PID_LEN}")
     return block
 
 
@@ -100,7 +105,8 @@ def pack_factory_image(
     # Zero MD5 slot, compute ASCII MD5 over full 8 MB image, write it back
     buf[MD5_OFFSET : MD5_OFFSET + MD5_LEN] = b"\x00" * MD5_LEN
     md5_hex = hashlib.md5(buf).hexdigest().encode("ascii")
-    assert len(md5_hex) == MD5_LEN
+    if len(md5_hex) != MD5_LEN:
+        raise ValueError(f"MD5 hex length mismatch: {len(md5_hex)} != {MD5_LEN}")
     buf[MD5_OFFSET : MD5_OFFSET + MD5_LEN] = md5_hex
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,6 +165,8 @@ def pack_flash_ota(
     out_path: pathlib.Path,
 ) -> dict[str, object]:
     """Pack a safe runtime flash-rescue OTA bundle (updates ONLY mtd0 + mtd1, never mtd3)."""
+    if not VERSION_RE.match(version):
+        raise ValueError(f"Invalid firmware version string: {version!r}")
     kernel = kernel_path.read_bytes()
     rootfs = rootfs_path.read_bytes()
     if len(kernel) == 0 or len(kernel) > KERNEL_MAX:
@@ -179,19 +187,20 @@ def pack_flash_ota(
     manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(out_path, "w:gz") as tf:
-        for name, payload in [
-            ("manifest.json", manifest_bytes),
-            ("bzImage", kernel),
-            ("rootfs.squashfs", rootfs),
-        ]:
-            info = tarfile.TarInfo(name=name)
-            info.size = len(payload)
-            info.mode = 0o644
-            info.uid = 0
-            info.gid = 0
-            info.mtime = 0
-            tf.addfile(info, io.BytesIO(payload))
+    with out_path.open("wb") as raw_f, gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0) as gz_f:
+        with tarfile.open(fileobj=gz_f, mode="w") as tf:
+            for name, payload in [
+                ("manifest.json", manifest_bytes),
+                ("bzImage", kernel),
+                ("rootfs.squashfs", rootfs),
+            ]:
+                info = tarfile.TarInfo(name=name)
+                info.size = len(payload)
+                info.mode = 0o644
+                info.uid = 0
+                info.gid = 0
+                info.mtime = 0
+                tf.addfile(info, io.BytesIO(payload))
 
     return {
         "output": str(out_path),

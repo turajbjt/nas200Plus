@@ -6,13 +6,15 @@ set -u
 
 CSV="/run/nas200-telemetry.csv"
 PREV="/run/nas200-telemetry.prev"
+LOCK="/run/nas200-telemetry.lock"
 MAX_SAMPLES=120
 
-cmd_sample() {
+_do_sample() {
     now="$(date +%s 2>/dev/null || echo 0)"
 
     # CPU counters from /proc/stat
     read -r _ u n s i io irq sirq st _ < /proc/stat
+    st="${st:-0}"
     idle=$((i + io))
     total=$((u + n + s + i + io + irq + sirq + st))
 
@@ -42,7 +44,7 @@ cmd_sample() {
             tx_kbps=$(( dtx / (dt * 1024) ))
         fi
     fi
-    printf '%s %s %s %s %s\n' "$now" "$idle" "$total" "$rx" "$tx" > "$PREV"
+    printf '%s %s %s %s %s\n' "$now" "$idle" "$total" "$rx" "$tx" > "${PREV}.$$" && mv -f "${PREV}.$$" "$PREV"
 
     # RAM & Swap utilization %
     mem_pct="$(awk '/MemTotal:/{t=$2} /MemAvailable:/{a=$2} END{if(t>0) printf "%d", ((t-a)*100)/t; else print 0}' /proc/meminfo)"
@@ -54,7 +56,18 @@ cmd_sample() {
     # Keep ring buffer capped to MAX_SAMPLES
     lines="$(wc -l < "$CSV" 2>/dev/null | tr -d ' ' || echo 0)"
     if [ "$lines" -gt "$MAX_SAMPLES" ]; then
-        tail -n "$MAX_SAMPLES" "$CSV" > "${CSV}.tmp" && mv "${CSV}.tmp" "$CSV"
+        tail -n "$MAX_SAMPLES" "$CSV" > "${CSV}.tmp.$$" && mv -f "${CSV}.tmp.$$" "$CSV"
+    fi
+}
+
+cmd_sample() {
+    if command -v flock >/dev/null 2>&1; then
+        (
+            flock -w 5 9 || exit 0
+            _do_sample
+        ) 9>"$LOCK"
+    else
+        _do_sample
     fi
 }
 

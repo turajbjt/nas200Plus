@@ -21,6 +21,7 @@
 #define MDNS_ADDR "224.0.0.251"
 #define MDNS_PORT 5353
 #define TTL_HOST  120
+#define MAX_QUESTIONS_PER_PKT 16
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -244,13 +245,17 @@ int main(int argc, char **argv)
 	const char *ifname = (argc > 1) ? argv[1] : "eth0";
 	int fd, on = 1, joined = 0;
 	struct sockaddr_in bind_addr, mcast_dst;
+	struct sigaction sa;
 	unsigned char ttl = 255;
+	unsigned char loop = 0;
 	uint32_t last_ip = 0;
 
-	signal(SIGINT, on_sig);
-	signal(SIGTERM, on_sig);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_sig;
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
 
-	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (fd < 0) {
 		perror("socket");
 		return 1;
@@ -260,6 +265,7 @@ int main(int argc, char **argv)
 	setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
 #endif
 	setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+	setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
 
 	memset(&bind_addr, 0, sizeof(bind_addr));
 	bind_addr.sin_family = AF_INET;
@@ -323,7 +329,9 @@ int main(int argc, char **argv)
 		snprintf(fqdn, sizeof(fqdn), "%s.local", host);
 
 		size_t pos = 12;
-		for (uint16_t q = 0; q < qdcount && pos < (size_t)rlen; q++) {
+		uint16_t max_q = qdcount > MAX_QUESTIONS_PER_PKT ? MAX_QUESTIONS_PER_PKT : qdcount;
+		unsigned int replied = 0;
+		for (uint16_t q = 0; q < max_q && pos < (size_t)rlen; q++) {
 			char qname[256];
 			size_t next = 0;
 			if (parse_dns_name(buf, (size_t)rlen, pos, qname, sizeof(qname), &next) != 0)
@@ -338,15 +346,20 @@ int main(int argc, char **argv)
 			const struct sockaddr_in *dst = unicast ? &src : &mcast_dst;
 			uint16_t reply_id = unicast ? txid : 0;
 
-			if (strcmp(qname, fqdn) == 0 && (qtype == 1 || qtype == 255)) {
+			if (strcmp(qname, fqdn) == 0 && (qtype == 1 || qtype == 255) && !(replied & 1U)) {
+				replied |= 1U;
 				send_host_a_reply(fd, dst, reply_id, fqdn, ip);
-			} else if (strcmp(qname, "_http._tcp.local") == 0 && (qtype == 12 || qtype == 255)) {
+			} else if (strcmp(qname, "_http._tcp.local") == 0 && (qtype == 12 || qtype == 255) && !(replied & 2U)) {
+				replied |= 2U;
 				send_service_reply(fd, dst, reply_id, "_http._tcp.local", host, fqdn, 80, ip);
-			} else if (strcmp(qname, "_ssh._tcp.local") == 0 && (qtype == 12 || qtype == 255)) {
+			} else if (strcmp(qname, "_ssh._tcp.local") == 0 && (qtype == 12 || qtype == 255) && !(replied & 4U)) {
+				replied |= 4U;
 				send_service_reply(fd, dst, reply_id, "_ssh._tcp.local", host, fqdn, 22, ip);
-			} else if (strcmp(qname, "_sftp-ssh._tcp.local") == 0 && (qtype == 12 || qtype == 255)) {
+			} else if (strcmp(qname, "_sftp-ssh._tcp.local") == 0 && (qtype == 12 || qtype == 255) && !(replied & 8U)) {
+				replied |= 8U;
 				send_service_reply(fd, dst, reply_id, "_sftp-ssh._tcp.local", host, fqdn, 22, ip);
-			} else if (strcmp(qname, "_nfs._tcp.local") == 0 && (qtype == 12 || qtype == 255)) {
+			} else if (strcmp(qname, "_nfs._tcp.local") == 0 && (qtype == 12 || qtype == 255) && !(replied & 16U)) {
+				replied |= 16U;
 				send_service_reply(fd, dst, reply_id, "_nfs._tcp.local", host, fqdn, 2049, ip);
 			}
 		}

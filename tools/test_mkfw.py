@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Unit tests for tools/mkfw.py and tools/mkusb.py."""
 
+import io
+import json
 import os
 import pathlib
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -148,13 +151,15 @@ class TestFirmwarePacker(unittest.TestCase):
     def test_api_cgi_input_filtering(self):
         cgi = REPO / "webui/cgi-bin/api.cgi"
 
-        def run_cgi(action: str, body: str) -> str:
+        def run_cgi(action: str, body: str, method: str = "POST", extra_env: dict[str, str] | None = None) -> str:
             env = dict(
                 os.environ,
-                REQUEST_METHOD="POST",
+                REQUEST_METHOD=method,
                 QUERY_STRING=f"action={action}",
                 CONTENT_LENGTH=str(len(body.encode("utf-8"))),
             )
+            if extra_env:
+                env.update(extra_env)
             proc = subprocess.run(
                 [str(cgi)],
                 input=body,
@@ -166,10 +171,40 @@ class TestFirmwarePacker(unittest.TestCase):
             )
             return proc.stdout
 
-        # Reject invalid hostname, NTP option injection, SSH command= injection, and leading '-' password
+        # Reject GET on state-mutating actions (blocks <img>/link CSRF)
+        for mut_act in ("ssh", "network", "features", "power", "wizard_complete"):
+            out_get = run_cgi(mut_act, "", method="GET")
+            self.assertIn('"ok":false', out_get, f"GET must be rejected for {mut_act}")
+
+        # Reject cross-origin / cross-site browser POSTs (CSRF defense)
+        out_csrf_origin = run_cgi(
+            "power", "cmd=fan_toggle",
+            extra_env={"HTTP_HOST": "nas200.local", "HTTP_ORIGIN": "https://evil.example"},
+        )
+        self.assertIn('"ok":false', out_csrf_origin)
+        out_csrf_null = run_cgi(
+            "power", "cmd=fan_toggle",
+            extra_env={"HTTP_HOST": "nas200.local", "HTTP_ORIGIN": "null"},
+        )
+        self.assertIn('"ok":false', out_csrf_null)
+        out_csrf_sfs = run_cgi(
+            "power", "cmd=fan_toggle",
+            extra_env={"HTTP_SEC_FETCH_SITE": "cross-site"},
+        )
+        self.assertIn('"ok":false', out_csrf_sfs)
+        out_csrf_ref = run_cgi(
+            "power", "cmd=fan_toggle",
+            extra_env={"HTTP_HOST": "nas200.local", "HTTP_REFERER": "http://evil.example/page"},
+        )
+        self.assertIn('"ok":false', out_csrf_ref)
+
+        # Reject invalid hostname, multiline IPv4, NTP option injection, SSH command= / bad base64, and leading '-' password
         out_host = run_cgi("network", "hostname=-badhost&mode=dhcp")
         self.assertIn("X-Content-Type-Options: nosniff", out_host)
         self.assertIn('"ok":false', out_host)
+
+        out_ml_ip = run_cgi("network", "hostname=nas200&mode=static&ipaddr=192.168.1.10%0A192.168.1.11")
+        self.assertIn('"ok":false', out_ml_ip)
 
         out_ntp = run_cgi("network", "hostname=nas200&mode=dhcp&ntp=-evil.flag")
         self.assertIn('"ok":false', out_ntp)
@@ -177,11 +212,17 @@ class TestFirmwarePacker(unittest.TestCase):
         out_key = run_cgi("ssh", "keys=command%3D%22id%22%20ssh-ed25519%20AAAA")
         self.assertIn('"ok":false', out_key)
 
+        out_key_bad = run_cgi("ssh", "keys=ssh-ed25519%20not!valid!base64")
+        self.assertIn('"ok":false', out_key_bad)
+
         out_pw = run_cgi("ssh", "keys=&rootpass=-leadingdash")
         self.assertIn('"ok":false', out_pw)
 
         out_ts = run_cgi("clock", "cmd=set_utc&utc=not-a-date")
         self.assertIn('"ok":false', out_ts)
+
+        out_ts_ml = run_cgi("clock", "cmd=set_utc&utc=2026-01-01+00%3A00%3A00%0Aevil")
+        self.assertIn('"ok":false', out_ts_ml)
 
         out_mail = run_cgi("health", "cmd=save_alerts&smtp=-badrelay&email=admin@lan.local")
         self.assertIn('"ok":false', out_mail)
@@ -246,13 +287,69 @@ class TestFirmwarePacker(unittest.TestCase):
             self.assertIn(b"Content-Range: bytes 3-12/64", hdr_r)
             self.assertEqual(body_r, payload[3:13])
 
-            # 3. Reject unsupported SVG, ../ traversal, and symlink escape
+            # 3. Reject unsupported SVG, ../ traversal, symlink escape, malformed ranges, and FIFOs
             p_svg = subprocess.run([str(bin_path), "photo", str(media_root), "evil.svg"], stdout=subprocess.PIPE, check=True)
             self.assertIn(b"Status: 415", p_svg.stdout)
             p_trav = subprocess.run([str(bin_path), "audio", str(media_root), "../secret.mp3"], stdout=subprocess.PIPE, check=True)
             self.assertIn(b"Status: 400", p_trav.stdout)
             p_sym = subprocess.run([str(bin_path), "audio", str(media_root), "escape.mp3"], stdout=subprocess.PIPE, check=True)
             self.assertIn(b"Status: 403", p_sym.stdout)
+
+            for bad_range in ("bytes=+0-5", "bytes= 0-5", "bytes=999-1000", "bytes=-0"):
+                p_bad = subprocess.run(
+                    [str(bin_path), "audio", str(media_root), "track.mp3"],
+                    env=dict(os.environ, HTTP_RANGE=bad_range),
+                    stdout=subprocess.PIPE,
+                    check=True,
+                )
+                self.assertIn(b"Status: 416", p_bad.stdout, f"Expected 416 for {bad_range}")
+                self.assertIn(b"X-Content-Type-Options: nosniff", p_bad.stdout)
+
+            fifo_path = media_root / "hang.mp3"
+            os.mkfifo(fifo_path)
+            p_fifo = subprocess.run(
+                [str(bin_path), "audio", str(media_root), "hang.mp3"],
+                stdout=subprocess.PIPE,
+                timeout=3,
+                check=True,
+            )
+            self.assertIn(b"Status: 404", p_fifo.stdout)
+
+    def test_version_validation_and_ota_tarslip_rejection(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            rootfs = tmp / "rootfs.squashfs"
+            rootfs.write_bytes(b"hsqs" + b"\x00" * 4092)
+            kernel = tmp / "bzImage"
+            kernel.write_bytes(b"K" * 4096)
+
+            for bad_ver in ("1.0;id", "-0.5", "0.5\nEVIL", ""):
+                with self.assertRaises(ValueError):
+                    mkusb.build_usb_ota_bundle(rootfs, bad_ver, tmp / "bad.tar.gz")
+                with self.assertRaises(ValueError):
+                    mkfw.pack_flash_ota(kernel, rootfs, bad_ver, tmp / "badf.tar.gz")
+
+            # Verify nas200-update verify_tar_members rejects Tar-Slip archives
+            slip_tgz = tmp / "tarslip.tar.gz"
+            with tarfile.open(slip_tgz, "w:gz") as tf:
+                for name, data in [("../pwn.txt", b"evil"), ("manifest.json", b"{}")]:
+                    info = tarfile.TarInfo(name=name)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+
+            update_script = REPO / "buildroot/board/nas200/overlay-common/usr/sbin/nas200-update"
+            check = subprocess.run(
+                [
+                    "sh",
+                    "-c",
+                    f'. /dev/null; eval "$(sed -n \'/^verify_tar_members()/,/^}}/p\' {update_script})"; verify_tar_members "{slip_tgz}" manifest.json rootfs.squashfs',
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertNotEqual(check.returncode, 0)
+            self.assertIn("unsafe archive entry", check.stderr)
 
 
 if __name__ == "__main__":

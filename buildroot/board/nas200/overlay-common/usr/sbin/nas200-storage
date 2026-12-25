@@ -110,7 +110,7 @@ cmd_umount() {
 }
 
 json_escape() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | tr '\n' ' '
+    printf '%s' "$1" | tr -d '\000-\010\013-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | tr '\n' ' '
 }
 
 cmd_status_json() {
@@ -133,7 +133,7 @@ cmd_status_json() {
             elif echo "$sout" | grep -qi "FAILED"; then
                 smart="FAILED"
             fi
-            tval="$(echo "$sout" | awk '/Temperature_Celsius|Airflow_Temperature/ {print $10; exit}')"
+            tval="$(echo "$sout" | awk '/Temperature_Celsius|Airflow_Temperature/ {print $10; exit}' | tr -cd '0-9')"
             [ -n "$tval" ] && temp="${tval}C"
         fi
         printf '{"dev":"/dev/%s","model":"%s","size_gb":%s,"smart":"%s","temp":"%s"}' \
@@ -145,7 +145,7 @@ cmd_status_json() {
         [ "$first" -eq 1 ] || printf ','
         first=0
         printf '{"dev":"%s","mount":"%s","total_mb":%s,"used_mb":%s,"avail_mb":%s,"use_pct":"%s"}' \
-            "$dev" "$mp" "$tot" "$used" "$avail" "$pct"
+            "$(json_escape "$dev")" "$(json_escape "$mp")" "$tot" "$used" "$avail" "$(json_escape "$pct")"
     done
     printf '],"mdstat":"'
     if [ -r /proc/mdstat ]; then

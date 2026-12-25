@@ -1,10 +1,11 @@
 #!/bin/sh
 # udhcpc hook: capture DHCP option 42 NTP server(s) and trigger NTP sync once lease is bound
 
-case "$1" in
+case "${1:-}" in
 bound|renew)
-	if [ -n "$ntpsrv" ]; then
-		printf '%s\n' "$ntpsrv" > /var/run/udhcpc-ntpsrv
+	clean_ntp="$(printf '%s' "${ntpsrv:-}" | tr -cd 'a-zA-Z0-9. -')"
+	if [ -n "$clean_ntp" ]; then
+		printf '%s\n' "$clean_ntp" > /var/run/udhcpc-ntpsrv
 	else
 		rm -f /var/run/udhcpc-ntpsrv
 	fi

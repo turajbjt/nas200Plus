@@ -36,6 +36,50 @@ remount_cfg() {
     fi
 }
 
+file_size() {
+    stat -c %s "$1" 2>/dev/null || ls -ln "$1" 2>/dev/null | awk '{print $5}'
+}
+
+is_valid_version() {
+    v="$1"
+    [ -n "$v" ] && [ "${#v}" -le 32 ] || return 1
+    case "$v" in
+        -*|*[!A-Za-z0-9._+-]*) return 1 ;;
+    esac
+    return 0
+}
+
+is_valid_sha256() {
+    h="$1"
+    [ "${#h}" -eq 64 ] || return 1
+    case "$h" in
+        *[!0-9a-f]*) return 1 ;;
+    esac
+    return 0
+}
+
+verify_tar_members() {
+    bundle="$1"
+    shift
+    # Reject Tar-Slip paths (../, leading /, subdirs) and unexpected files before extracting
+    entries="$(gzip -dc "$bundle" | tar -tf -)" || return 1
+    [ -n "$entries" ] || return 1
+    printf '%s\n' "$entries" | while IFS= read -r member; do
+        [ -n "$member" ] || continue
+        ok=0
+        for allowed in "$@"; do
+            if [ "$member" = "$allowed" ] || [ "$member" = "./${allowed}" ]; then
+                ok=1
+                break
+            fi
+        done
+        if [ "$ok" -ne 1 ]; then
+            echo "ERROR: unexpected or unsafe archive entry: ${member}" >&2
+            exit 1
+        fi
+    done
+}
+
 cleanup_work() {
     if [ -n "${WORKDIR:-}" ] && [ -d "${WORKDIR}" ]; then
         rm -rf "${WORKDIR}"
@@ -54,17 +98,20 @@ update_usb() {
         exit 1
     fi
 
+    echo "Inspecting OTA bundle archive entries..."
+    verify_tar_members "$bundle" "manifest.json" "rootfs.squashfs" || exit 1
+
     # Use disk-backed /cfg/.ota_work so 32 MB RAM tmpfs never OOMs
     remount_cfg rw
     WORKDIR="/cfg/.ota_work"
     rm -rf "$WORKDIR"
     mkdir -p "$WORKDIR"
-    trap cleanup_work EXIT
+    trap cleanup_work EXIT INT TERM
 
     echo "Extracting OTA bundle..."
     gzip -dc "$bundle" | tar -xf - -C "$WORKDIR"
-    [ -r "$WORKDIR/manifest.json" ] || { echo "ERROR: missing manifest.json" >&2; exit 1; }
-    [ -r "$WORKDIR/rootfs.squashfs" ] || { echo "ERROR: missing rootfs.squashfs" >&2; exit 1; }
+    [ -f "$WORKDIR/manifest.json" ] && [ ! -L "$WORKDIR/manifest.json" ] || { echo "ERROR: missing or unsafe manifest.json" >&2; exit 1; }
+    [ -f "$WORKDIR/rootfs.squashfs" ] && [ ! -L "$WORKDIR/rootfs.squashfs" ] || { echo "ERROR: missing or unsafe rootfs.squashfs" >&2; exit 1; }
 
     btype="$(json_get "$WORKDIR/manifest.json" "type")"
     ver="$(json_get "$WORKDIR/manifest.json" "version")"
@@ -72,7 +119,10 @@ update_usb() {
     expected_size="$(json_get_num "$WORKDIR/manifest.json" "rootfs_size")"
 
     [ "$btype" = "nas200-usb-ab-ota" ] || { echo "ERROR: wrong bundle type: $btype" >&2; exit 1; }
-    actual_size="$(wc -c < "$WORKDIR/rootfs.squashfs" | tr -d ' ')"
+    is_valid_version "$ver" || { echo "ERROR: invalid version string in manifest.json" >&2; exit 1; }
+    is_valid_sha256 "$expected_sha" || { echo "ERROR: invalid SHA-256 in manifest.json" >&2; exit 1; }
+    [ -n "$expected_size" ] && [ "$expected_size" -gt 0 ] || { echo "ERROR: invalid rootfs_size in manifest.json" >&2; exit 1; }
+    actual_size="$(file_size "$WORKDIR/rootfs.squashfs")"
     [ "$actual_size" = "$expected_size" ] || { echo "ERROR: size mismatch ($actual_size != $expected_size)" >&2; exit 1; }
 
     echo "Verifying SHA-256 of extracted rootfs (${actual_size} bytes)..."
@@ -84,6 +134,8 @@ update_usb() {
     SLOT_A_VERSION="unknown"
     SLOT_B_VERSION="unknown"
     [ -r /cfg/bootstate ] && . /cfg/bootstate
+    is_valid_version "$SLOT_A_VERSION" || SLOT_A_VERSION="unknown"
+    is_valid_version "$SLOT_B_VERSION" || SLOT_B_VERSION="unknown"
 
     booted="${ACTIVE_SLOT}"
     [ -r /run/booted_slot ] && booted="$(cat /run/booted_slot)"
@@ -143,14 +195,20 @@ update_flash() {
     [ -c /dev/mtd0 ] && [ -c /dev/mtd1 ] || { echo "ERROR: /dev/mtd0 or /dev/mtd1 not present" >&2; exit 1; }
     command -v flashcp >/dev/null 2>&1 || { echo "ERROR: flashcp not available" >&2; exit 1; }
 
+    verify_tar_members "$bundle" "manifest.json" "bzImage" "rootfs.squashfs" || exit 1
+
     remount_cfg rw
     WORKDIR="/cfg/.ota_work"
     [ -d /cfg ] || WORKDIR="/tmp/.ota_work"
     rm -rf "$WORKDIR"
     mkdir -p "$WORKDIR"
-    trap cleanup_work EXIT
+    trap cleanup_work EXIT INT TERM
 
     gzip -dc "$bundle" | tar -xf - -C "$WORKDIR"
+    [ -f "$WORKDIR/manifest.json" ] && [ ! -L "$WORKDIR/manifest.json" ] || { echo "ERROR: missing or unsafe manifest.json" >&2; exit 1; }
+    [ -f "$WORKDIR/bzImage" ] && [ ! -L "$WORKDIR/bzImage" ] || { echo "ERROR: missing or unsafe bzImage" >&2; exit 1; }
+    [ -f "$WORKDIR/rootfs.squashfs" ] && [ ! -L "$WORKDIR/rootfs.squashfs" ] || { echo "ERROR: missing or unsafe rootfs.squashfs" >&2; exit 1; }
+
     btype="$(json_get "$WORKDIR/manifest.json" "type")"
     [ "$btype" = "nas200-flash-ota" ] || { echo "ERROR: wrong bundle type: $btype" >&2; exit 1; }
 
@@ -158,8 +216,10 @@ update_flash() {
     r_sha="$(json_get "$WORKDIR/manifest.json" "rootfs_sha256")"
     expected_k_sz="$(json_get_num "$WORKDIR/manifest.json" "kernel_size")"
     expected_r_sz="$(json_get_num "$WORKDIR/manifest.json" "rootfs_size")"
-    k_sz="$(wc -c < "$WORKDIR/bzImage" | tr -d ' ')"
-    r_sz="$(wc -c < "$WORKDIR/rootfs.squashfs" | tr -d ' ')"
+    is_valid_sha256 "$k_sha" || { echo "ERROR: invalid kernel SHA-256 in manifest.json" >&2; exit 1; }
+    is_valid_sha256 "$r_sha" || { echo "ERROR: invalid rootfs SHA-256 in manifest.json" >&2; exit 1; }
+    k_sz="$(file_size "$WORKDIR/bzImage")"
+    r_sz="$(file_size "$WORKDIR/rootfs.squashfs")"
 
     [ "$k_sz" = "$expected_k_sz" ] || { echo "ERROR: kernel size mismatch ($k_sz != $expected_k_sz)" >&2; exit 1; }
     [ "$r_sz" = "$expected_r_sz" ] || { echo "ERROR: rootfs size mismatch ($r_sz != $expected_r_sz)" >&2; exit 1; }

@@ -16,6 +16,7 @@
 #define DROPBEAR_AES256 0
 #define DROPBEAR_RSA 1
 #define DROPBEAR_DSS 0
+#define DROPBEAR_ENABLE_CBC_MODE 0
 #define DROPBEAR_3DES 0
 #define DROPBEAR_SHA1_HMAC 0
 #define DROPBEAR_SHA1_96_HMAC 0
@@ -23,10 +24,13 @@
 /* Disable SSH zlib compression (CPU bottleneck on i486SX) */
 #define DROPBEAR_ENABLE_ZLIB_COMPRESS 0
 
-/* Enable SCP; disable TCP/agent forwarding (private-LAN-only NAS) */
+/* Enable SCP; disable TCP/stream/X11/agent forwarding (private-LAN-only NAS) */
+#define DROPBEAR_X11FWD 0
 #define DROPBEAR_SVR_AGENTFWD 0
 #define DROPBEAR_SVR_LOCALTCPFWD 0
 #define DROPBEAR_SVR_REMOTETCPFWD 0
+#define DROPBEAR_SVR_LOCALSTREAMFWD 0
+#define DROPBEAR_SVR_REMOTESTREAMFWD 0
 
 /* Keep RAM usage lean */
 #define MAX_UNAUTH_PER_IP 4

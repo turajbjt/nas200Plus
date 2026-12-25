@@ -30,12 +30,13 @@ OUT_FLASH := out/flash
 OUT_USB   := out/usb
 REL_DIR   := out/release
 
-.PHONY: all docker flash usb pack-flash pack-usb rebuild-kernel test-unit test-qemu clean help
+.PHONY: all docker flash usb pack-flash pack-usb release-bundle rebuild-kernel test-unit test-qemu clean help
 
 help:
 	@echo "NAS200+ Build Targets:"
 	@echo "  make docker          Build pinned Buildroot 2026.02 LTS Docker builder"
 	@echo "  make all             Build Flash Rescue (.bin + OTA) and USB A/B OS (.img + OTA)"
+	@echo "  make release-bundle  Compress USB image (.img.xz) and generate SHA256SUMS.txt"
 	@echo "  make usb MINIMAL=1   Build minimal USB OS (omits MiniDLNA, LCDproc, curl, NFSv3, htop/iperf3)"
 	@echo "  make usb WITH_MINIDLNA=0 WITH_LCDPROC=0  Customize compiled-in optional packages"
 	@echo "  make flash           Build Linux 6.12 LTS kernel + Flash Rescue images"
@@ -115,6 +116,26 @@ pack-usb:
 		--rootfs $(OUT_USB)/images/rootfs.squashfs \
 		--version $(VERSION) \
 		--output $(REL_DIR)/nas200-usb-ota-v$(VERSION).tar.gz
+
+release-bundle:
+	@for f in \
+		$(REL_DIR)/nas200-factory-v$(VERSION).bin \
+		$(REL_DIR)/nas200-flash-ota-v$(VERSION).tar.gz \
+		$(REL_DIR)/nas200-usb-disk-v$(VERSION).img \
+		$(REL_DIR)/nas200-usb-ota-v$(VERSION).tar.gz; do \
+		[ -r "$$f" ] || { echo "Missing $$f (run 'make all' first)" >&2; exit 1; }; \
+	done
+	xz -T0 -6 -kf $(REL_DIR)/nas200-usb-disk-v$(VERSION).img
+	cd $(REL_DIR) && sha256sum \
+		nas200-factory-v$(VERSION).bin \
+		nas200-flash-ota-v$(VERSION).tar.gz \
+		nas200-usb-disk-v$(VERSION).img.xz \
+		nas200-usb-ota-v$(VERSION).tar.gz > SHA256SUMS.txt
+	@ls -lh $(REL_DIR)/nas200-factory-v$(VERSION).bin \
+		$(REL_DIR)/nas200-flash-ota-v$(VERSION).tar.gz \
+		$(REL_DIR)/nas200-usb-disk-v$(VERSION).img.xz \
+		$(REL_DIR)/nas200-usb-ota-v$(VERSION).tar.gz \
+		$(REL_DIR)/SHA256SUMS.txt
 
 rebuild-kernel:
 	rm -rf $(OUT_FLASH)/build/linux-[0-9]* $(OUT_USB)/build/linux-[0-9]*

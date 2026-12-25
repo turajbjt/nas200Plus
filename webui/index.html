@@ -416,15 +416,17 @@
 
 <script>
 const $ = id => document.getElementById(id);
+let toastTimer = null;
 function toast(msg, err) {
   const t = $('toast');
   t.textContent = msg;
   t.className = err ? 'show err' : 'show';
-  setTimeout(() => t.className = '', 4500);
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = ''; toastTimer = null; }, 4500);
 }
 async function api(action, body, isRaw, extraQs) {
-  const opts = body !== undefined ? { method: 'POST', body } : { method: 'GET' };
-  if (!isRaw && body !== undefined) opts.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+  const opts = body !== undefined ? { method: 'POST', body, headers: { 'X-Requested-With': 'NAS200-UI' } } : { method: 'GET' };
+  if (!isRaw && body !== undefined) opts.headers['Content-Type'] = 'application/x-www-form-urlencoded';
   const url = '/cgi-bin/api.cgi?action=' + encodeURIComponent(action) + (extraQs ? '&' + extraQs : '');
   const r = await fetch(url, opts);
   const txt = await r.text();
@@ -564,10 +566,8 @@ async function loadStatus() {
 }
 let lastStatus = null, wizAutoShown = false, wizStep = 0;
 const WIZ_LABELS = ['1. Security', '2. Network & Clock', '3. Storage', '4. Optional Apps', '5. Finish'];
-const wizLog = [];
 function openWizard(manual) {
   wizStep = 0;
-  wizLog.length = 0;
   const d = lastStatus || {};
   $('w-rpass').value = '';
   $('w-wpass').value = '';
@@ -639,7 +639,6 @@ async function wizSyncBrowserClock() {
   const fd = new URLSearchParams({ cmd: 'set_utc', utc });
   const r = await api('clock', fd.toString());
   toast(r.message || 'Clock updated', !r.ok);
-  if (r.ok) wizLog.push(['Clock', utc + ' UTC']);
 }
 function renderWizStep() {
   const pills = WIZ_LABELS.map((lbl, i) => {
@@ -939,14 +938,22 @@ async function uploadMedia(kind) {
   const files = Array.from(inp.files || []);
   if (!files.length) return toast('Choose file(s) first', true);
   const dir = kind === 'photo' ? photoDir : audioDir;
+  let uploaded = 0, failed = false;
   for (const file of files) {
     const qs = `kind=${encodeURIComponent(kind)}&dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`;
-    const r = await api('media_upload', file, true, qs);
-    if (!r.ok) { toast(r.message || 'Upload failed', true); break; }
+    try {
+      const r = await api('media_upload', file, true, qs);
+      if (!r.ok) { toast(r.message || 'Upload failed', true); failed = true; break; }
+      uploaded++;
+    } catch (err) {
+      toast('Upload error: ' + err.message, true);
+      failed = true;
+      break;
+    }
   }
   inp.value = '';
-  toast(`Uploaded ${files.length} file(s)`);
-  loadMedia(kind, dir);
+  if (!failed && uploaded > 0) toast(`Uploaded ${uploaded} file(s)`);
+  if (uploaded > 0) loadMedia(kind, dir);
 }
 // Progressive-enhancement light-dismiss fallback for browsers without <dialog closedby>
 if (!('closedBy' in HTMLDialogElement.prototype)) {
@@ -1171,11 +1178,17 @@ async function uploadOta(e) {
   const target = $('ota-target').value;
   $('ota-btn').disabled = true;
   $('ota-log').textContent = `Uploading ${file.name} (${Math.round(file.size/1024)} KiB)...`;
-  const r = await api('update_' + target, file, true);
-  $('ota-log').textContent = r.message || JSON.stringify(r);
-  $('ota-btn').disabled = false;
-  toast(r.ok ? 'Update staged — reboot to apply' : 'Update failed', !r.ok);
-  loadStatus();
+  try {
+    const r = await api('update_' + target, file, true);
+    $('ota-log').textContent = r.message || JSON.stringify(r);
+    toast(r.ok ? 'Update staged — reboot to apply' : 'Update failed', !r.ok);
+    loadStatus();
+  } catch (err) {
+    $('ota-log').textContent = 'Upload failed: ' + err.message;
+    toast('Upload failed: ' + err.message, true);
+  } finally {
+    $('ota-btn').disabled = false;
+  }
 }
 loadStatus();
 </script>

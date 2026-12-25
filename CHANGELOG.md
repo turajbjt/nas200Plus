@@ -4,6 +4,22 @@ All notable changes to **NAS200+** are documented in this file. The current rele
 
 ---
 
+## [0.5.1] (Beta) — 2026-12-25
+
+### Added
+- **Automated Downloadable GitHub Releases & Installation Guide**:
+  - Added automated GitHub Release publishing in `.github/workflows/ci.yml` on `v*` tags (and optional `workflow_dispatch`), attaching verified `nas200-factory-v<VER>.bin`, compressed `nas200-usb-disk-v<VER>.img.xz`, `nas200-usb-ota-v<VER>.tar.gz`, `nas200-flash-ota-v<VER>.tar.gz`, and `SHA256SUMS.txt` with built-in flashing instructions.
+  - Added `make release-bundle` target to produce the same compressed release assets and checksums locally.
+  - Added [docs/INSTALL.md](docs/INSTALL.md) and a top-level **Download Prebuilt Firmware** section in `README.md`.
+
+### Security & Hardening
+- **Web UI CGI (`api.cgi`, `media.cgi`)**: Enforced `POST` on all state-mutating actions, added same-origin CSRF validation (`Sec-Fetch-Site`, `Origin`, `Referer`), blocked multiline IPv4/UTC input injection, validated SSH public key base64 bodies, stripped raw control bytes from JSON responses, added upload size caps and `trap` cleanup for OTA staging, and fixed frontend toast/upload/OTA error handling.
+- **Atomic Updater (`nas200-update`)**: Added pre-extraction Tar-Slip/path allowlist verification, post-extraction non-symlink checks, and strict `version` / SHA-256 validation before writing `/cfg/bootstate`.
+- **Media & Download Tools (`nas200-media`, `nas200-dl`)**: Replaced O(file size) `wc -c` sizing with O(1) `stat`/`ls -ln` lookups (enabled `CONFIG_STAT=y`), blocked symlink listing/overwrite on upload, restricted `curl` strictly to HTTP/HTTPS protocols/redirects, and fixed metadata/PID creation race.
+- **C Daemons (`nas200-tools`) & OS**: Replaced `system()`/`popen()` in `nas200-fand` with direct `fork()`/`execv()` + deterministic disk sorting; fixed `SIGTERM` handling with `sigaction()` in `nas200-buttond`/`nas200-fand`/`nas200-mdnsd`; added `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` and strict Range parsing in `nas200-stream`; added mDNS per-packet query capping & reply deduplication in `nas200-mdnsd`; hardened `dropbear-localoptions.h`, `sysctl.conf`, `nas200-telemetry`/`nas200-ntp` locking, Buildroot tarball SHA-256 verification in `Dockerfile`, streaming I/O + deterministic gzip in `mkfw.py`/`mkusb.py`, and hardened CI flags/permissions.
+
+---
+
 ## [0.5.0] (Beta) — 2026-12-24
 
 ### Added

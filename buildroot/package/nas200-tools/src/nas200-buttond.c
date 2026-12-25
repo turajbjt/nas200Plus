@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <syslog.h>
 #include <unistd.h>
 
@@ -33,7 +34,7 @@ static int find_nas200_input(void)
 
 	for (i = 0; i < 8; i++) {
 		snprintf(path, sizeof(path), "/dev/input/event%d", i);
-		fd = open(path, O_RDONLY);
+		fd = open(path, O_RDONLY | O_CLOEXEC);
 		if (fd < 0)
 			continue;
 		memset(name, 0, sizeof(name));
@@ -57,14 +58,30 @@ static void run_bg(const char *cmd)
 	}
 }
 
+static int is_safe_root_hook(const char *path)
+{
+	struct stat st;
+	if (lstat(path, &st) != 0)
+		return 0;
+	if (!S_ISREG(st.st_mode))
+		return 0;
+	if (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
+		return 0;
+	return access(path, X_OK) == 0;
+}
+
 int main(void)
 {
 	struct input_event ev;
+	struct sigaction sa;
 	int fd = -1;
+	int shutdown_started = 0;
 
 	openlog("nas200-buttond", LOG_PID, LOG_DAEMON);
-	signal(SIGTERM, handle_sig);
-	signal(SIGINT, handle_sig);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = handle_sig;
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
 	signal(SIGCHLD, SIG_IGN);
 
 	while (running) {
@@ -91,16 +108,25 @@ int main(void)
 
 		switch (ev.code) {
 		case KEY_POWER:
-			syslog(LOG_NOTICE, "Power button pressed: initiating graceful shutdown");
-			run_bg("/usr/sbin/nas200-hw beep 2; /usr/sbin/nas200-hw poweroff");
+			if (!shutdown_started) {
+				shutdown_started = 1;
+				syslog(LOG_NOTICE, "Power button pressed: initiating graceful shutdown");
+				run_bg("/usr/sbin/nas200-hw beep 2; /usr/sbin/nas200-hw poweroff");
+			}
 			break;
 		case KEY_RESTART:
-			syslog(LOG_NOTICE, "Reset button pressed: initiating graceful reboot");
-			run_bg("/usr/sbin/nas200-hw beep 3; /usr/sbin/nas200-storage umount; sync; /sbin/reboot");
+			if (!shutdown_started) {
+				shutdown_started = 1;
+				syslog(LOG_NOTICE, "Reset button pressed: initiating graceful reboot");
+				run_bg("/usr/sbin/nas200-hw beep 3; /usr/sbin/nas200-storage umount; sync; /sbin/reboot");
+			}
 			break;
 		case KEY_COPY:
 			syslog(LOG_NOTICE, "Backup button pressed");
-			run_bg("/usr/sbin/nas200-hw beep 1; [ -x /cfg/config/backup-hook.sh ] && /cfg/config/backup-hook.sh");
+			if (is_safe_root_hook("/cfg/config/backup-hook.sh"))
+				run_bg("/usr/sbin/nas200-hw beep 1; /cfg/config/backup-hook.sh");
+			else
+				run_bg("/usr/sbin/nas200-hw beep 1");
 			break;
 		case KEY_EJECTCD:
 			syslog(LOG_NOTICE, "USB 1 eject button pressed");

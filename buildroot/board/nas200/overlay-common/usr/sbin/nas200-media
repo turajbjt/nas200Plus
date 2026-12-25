@@ -10,7 +10,11 @@ AUDIO_DIR="/srv/data/music"
 [ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 
 json_esc() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r//g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
+    printf '%s' "$1" | tr -d '\000-\010\013-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
+}
+
+file_size() {
+    stat -c %s "$1" 2>/dev/null || ls -ln "$1" 2>/dev/null | awk '{print $5}'
 }
 
 get_root() {
@@ -84,7 +88,7 @@ cmd_list() {
         "$(json_esc "$root_dir")" "$(json_esc "$subdir")"
     first=1
     for entry in "$target"/*; do
-        [ -d "$entry" ] || continue
+        [ -d "$entry" ] && [ ! -L "$entry" ] || continue
         name="$(basename "$entry")"
         case "$name" in .*) continue ;; esac
         [ -n "$subdir" ] && rel="${subdir}/${name}" || rel="$name"
@@ -95,12 +99,13 @@ cmd_list() {
     printf '],"files":['
     first=1
     for entry in "$target"/*; do
-        [ -f "$entry" ] || continue
+        [ -f "$entry" ] && [ ! -L "$entry" ] || continue
         name="$(basename "$entry")"
         case "$name" in .*) continue ;; esac
         is_allowed_ext "$kind" "$name" || continue
         [ -n "$subdir" ] && rel="${subdir}/${name}" || rel="$name"
-        bytes="$(wc -c < "$entry" 2>/dev/null | tr -d ' ' || echo 0)"
+        bytes="$(file_size "$entry")"
+        case "$bytes" in ""|*[!0-9]*) bytes=0 ;; esac
         kb=$(( (bytes + 1023) / 1024 ))
         [ "$first" -eq 1 ] || printf ','
         first=0
@@ -145,7 +150,27 @@ cmd_save_upload() {
     is_allowed_ext "$kind" "$clean" || { echo "Unsupported file type for ${kind}" >&2; return 1; }
     parent="$(resolve_inside "$root_dir" "$subdir")" || { echo "Invalid destination folder" >&2; return 1; }
     dest="${parent}/${clean}"
-    cat > "$dest"
+    if [ -L "$dest" ] || [ -d "$dest" ]; then
+        echo "Refusing to overwrite symlink or directory" >&2
+        return 1
+    fi
+    max_bytes="${NAS200_MAX_UPLOAD_BYTES:-67108864}"
+    case "$max_bytes" in
+        ""|*[!0-9]*) max_bytes=67108864 ;;
+    esac
+    tmp="${parent}/.nas200-up.$$.tmp"
+    trap 'rm -f "$tmp"' EXIT INT TERM
+    head -c "$((max_bytes + 1))" > "$tmp"
+    sz="$(file_size "$tmp")"
+    case "$sz" in ""|*[!0-9]*) sz=0 ;; esac
+    if [ "$sz" -gt "$max_bytes" ]; then
+        rm -f "$tmp"
+        trap - EXIT INT TERM
+        echo "Upload exceeds maximum allowed size (${max_bytes} bytes)" >&2
+        return 1
+    fi
+    mv -f "$tmp" "$dest"
+    trap - EXIT INT TERM
     sync
     echo "Uploaded ${clean}"
 }

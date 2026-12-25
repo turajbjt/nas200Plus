@@ -13,16 +13,31 @@ Runs entirely unprivileged using sfdisk, mke2fs (-d), and mkswap!
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
 
 SECTOR = 512
 MIB = 1024 * 1024
@@ -73,6 +88,8 @@ def build_usb_image(
     seed_auth_key: pathlib.Path | None = None,
 ) -> dict[str, object]:
     """Create a complete GPT USB disk image ready to dd onto a USB flash drive."""
+    if not VERSION_RE.match(version):
+        raise ValueError(f"Invalid firmware version string: {version!r}")
     sfdisk = find_tool("sfdisk")
     mke2fs = find_tool("mke2fs")
     mkswap = find_tool("mkswap")
@@ -90,6 +107,7 @@ def build_usb_image(
         # 1. Build initial NAS200_CFG ext4 partition
         cfg_dir = tmp / "cfg"
         (cfg_dir / "ssh").mkdir(parents=True)
+        os.chmod(cfg_dir / "ssh", 0o700)
         (cfg_dir / "config").mkdir(parents=True)
 
         (cfg_dir / "bootstate").write_text(
@@ -145,13 +163,15 @@ def build_usb_image(
         )
         run([sfdisk, "--no-reread", str(out_path)], input_text=sfdisk_script)
 
-        # 4. Write partition payloads directly into their offsets
+        # 4. Stream partition payloads directly into their offsets (avoids 384+ MiB RAM spikes)
         with out_path.open("r+b") as disk:
             disk.seek(PART_CFG_START_MIB * MIB)
-            disk.write(cfg_img.read_bytes())
+            with cfg_img.open("rb") as src:
+                shutil.copyfileobj(src, disk, 1024 * 1024)
 
             disk.seek(PART_SWAP_START_MIB * MIB)
-            disk.write(swap_img.read_bytes())
+            with swap_img.open("rb") as src:
+                shutil.copyfileobj(src, disk, 1024 * 1024)
 
             disk.seek(PART_ROOTA_START_MIB * MIB)
             disk.write(rootfs_bytes)
@@ -165,7 +185,7 @@ def build_usb_image(
         "total_mib": TOTAL_SIZE_MIB,
         "rootfs_bytes": len(rootfs_bytes),
         "version": version,
-        "sha256": hashlib.sha256(out_path.read_bytes()).hexdigest(),
+        "sha256": sha256_file(out_path),
     }
 
 
@@ -175,6 +195,8 @@ def build_usb_ota_bundle(
     out_path: pathlib.Path,
 ) -> dict[str, object]:
     """Create a checksummed A/B OTA update tarball (.tar.gz) for live NAS200 updates."""
+    if not VERSION_RE.match(version):
+        raise ValueError(f"Invalid firmware version string: {version!r}")
     rootfs = rootfs_path.read_bytes()
     slot_max = PART_ROOTA_SIZE_MIB * MIB
     if len(rootfs) == 0 or len(rootfs) > slot_max:
@@ -189,20 +211,21 @@ def build_usb_ota_bundle(
     manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(out_path, "w:gz") as tf:
-        for name, payload in [
-            ("manifest.json", manifest_bytes),
-            ("rootfs.squashfs", rootfs),
-        ]:
-            info = tarfile.TarInfo(name=name)
-            info.size = len(payload)
-            info.mode = 0o644
-            info.uid = 0
-            info.gid = 0
-            info.mtime = 0
-            tf.addfile(info, io.BytesIO(payload))
+    with out_path.open("wb") as raw_f, gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0) as gz_f:
+        with tarfile.open(fileobj=gz_f, mode="w") as tf:
+            for name, payload in [
+                ("manifest.json", manifest_bytes),
+                ("rootfs.squashfs", rootfs),
+            ]:
+                info = tarfile.TarInfo(name=name)
+                info.size = len(payload)
+                info.mode = 0o644
+                info.uid = 0
+                info.gid = 0
+                info.mtime = 0
+                tf.addfile(info, io.BytesIO(payload))
 
-    bundle_sha = hashlib.sha256(out_path.read_bytes()).hexdigest()
+    bundle_sha = sha256_file(out_path)
     out_path.with_suffix(out_path.suffix + ".sha256").write_text(
         f"{bundle_sha}  {out_path.name}\n", encoding="utf-8"
     )

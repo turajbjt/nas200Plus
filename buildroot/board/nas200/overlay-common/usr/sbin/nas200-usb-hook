@@ -5,7 +5,7 @@ set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 json_esc() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r//g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
+    printf '%s' "$1" | tr -d '\000-\010\013-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
 }
 
 cmd_json() {
@@ -38,6 +38,10 @@ cmd_json() {
 cmd_hotplug() {
     act="${ACTION:-add}"
     dev="${MDEV:-}"
+    case "$dev" in
+        ttyUSB[0-9]*|ttyACM[0-9]*) ;;
+        *) return 0 ;;
+    esac
     logger -t nas200-usb "USB serial hotplug: action=${act} dev=/dev/${dev}" 2>/dev/null || true
 
     # Notify optional LCD service if configured for this device
@@ -53,8 +57,8 @@ cmd_hotplug() {
         fi
     fi
 
-    # Optional user expansion hook (e.g. custom USB thermal sensor or relay)
-    if [ -x /cfg/config/usb-hook.sh ]; then
+    # Optional user expansion hook (must be regular file, not symlink, executable)
+    if [ -f /cfg/config/usb-hook.sh ] && [ ! -L /cfg/config/usb-hook.sh ] && [ -x /cfg/config/usb-hook.sh ]; then
         ACTION="$act" MDEV="$dev" /cfg/config/usb-hook.sh >/dev/null 2>&1 &
     fi
 }

@@ -5,13 +5,48 @@ set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 MAX_FORM_BYTES=65536
+MAX_USB_OTA_BYTES=67108864
+MAX_FLASH_OTA_BYTES=10485760
+MAX_PHOTO_UPLOAD_BYTES=26214400
+MAX_AUDIO_UPLOAD_BYTES=67108864
 
 send_json_headers() {
     printf 'Content-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src '\''none'\''\r\n\r\n'
 }
 
 json_esc() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r//g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
+    printf '%s' "$1" | tr -d '\000-\010\013-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
+}
+
+require_post_and_csrf() {
+    if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+        printf '{"ok":false,"message":"Method not allowed (POST required)."}\n'
+        exit 0
+    fi
+    # Block browser cross-site POSTs (CSRF) while allowing direct local CLI/curl calls
+    sfs="${HTTP_SEC_FETCH_SITE:-}"
+    if [ -n "$sfs" ] && [ "$sfs" != "same-origin" ] && [ "$sfs" != "none" ]; then
+        printf '{"ok":false,"message":"Cross-site request blocked."}\n'
+        exit 0
+    fi
+    host="${HTTP_HOST:-}"
+    origin="${HTTP_ORIGIN:-}"
+    if [ -n "$origin" ]; then
+        if [ -z "$host" ] || { [ "$origin" != "http://${host}" ] && [ "$origin" != "https://${host}" ]; }; then
+            printf '{"ok":false,"message":"Cross-origin request blocked."}\n'
+            exit 0
+        fi
+    fi
+    ref="${HTTP_REFERER:-}"
+    if [ -n "$ref" ] && [ -n "$host" ]; then
+        case "$ref" in
+            "http://${host}"|"http://${host}/"*|"https://${host}"|"https://${host}/"*) ;;
+            *)
+                printf '{"ok":false,"message":"Cross-origin referer blocked."}\n'
+                exit 0
+                ;;
+        esac
+    fi
 }
 
 urldecode() {
@@ -71,6 +106,7 @@ is_valid_srv_dir() {
 }
 
 read_post() {
+    require_post_and_csrf
     clen="${CONTENT_LENGTH:-0}"
     case "$clen" in
         ""|*[!0-9]*) clen=0 ;;
@@ -80,7 +116,7 @@ read_post() {
         exit 0
     fi
     if [ "$clen" -gt 0 ]; then
-        POST_DATA="$(dd bs=1 count="$clen" 2>/dev/null | tr -d '\000')"
+        POST_DATA="$(head -c "$clen" | tr -d '\000')"
     else
         POST_DATA="$(head -c "$MAX_FORM_BYTES" | tr -d '\000')"
     fi
@@ -108,7 +144,11 @@ is_valid_hostname() {
 is_valid_ipv4() {
     v="$1"
     [ -n "$v" ] || return 1
-    echo "$v" | awk -F. '
+    case "$v" in
+        *[!0-9.]*) return 1 ;;
+    esac
+    printf '%s\n' "$v" | awk -F. '
+        NR > 1 { exit 1 }
         NF != 4 { exit 1 }
         {
             for (i = 1; i <= 4; i++) {
@@ -151,7 +191,7 @@ is_valid_password() {
 }
 
 validate_ssh_keys() {
-    # Every non-empty line must begin with a standard SSH public key algorithm (blocks command= option injection)
+    # Every non-empty line must begin with a standard SSH public key algorithm + valid base64 key body (blocks option injection)
     printf '%s\n' "$1" | sed '/^[[:space:]]*$/d' | while IFS= read -r line; do
         case "$line" in
             "ssh-ed25519 "*|"ssh-rsa "*|"ecdsa-sha2-nistp256 "*|"ecdsa-sha2-nistp384 "*|"ecdsa-sha2-nistp521 "*|"sk-ssh-ed25519@openssh.com "*|"sk-ecdsa-sha2-nistp256@openssh.com "*)
@@ -159,6 +199,12 @@ validate_ssh_keys() {
             *)
                 exit 1
                 ;;
+        esac
+        rest="${line#* }"
+        keybody="${rest%% *}"
+        [ -n "$keybody" ] || exit 1
+        case "$keybody" in
+            *[!A-Za-z0-9+/=]*) exit 1 ;;
         esac
     done
 }
@@ -594,6 +640,7 @@ EOF
         ;;
 
     media_upload)
+        require_post_and_csrf
         load_features
         kind="$(get_qs kind)"
         subdir="$(get_qs_decoded dir)"
@@ -609,14 +656,24 @@ EOF
             exit 0
         fi
         case "$kind" in
-            photo|audio) ;;
+            photo) max_bytes="$MAX_PHOTO_UPLOAD_BYTES" ;;
+            audio) max_bytes="$MAX_AUDIO_UPLOAD_BYTES" ;;
             *)
                 cat >/dev/null
                 printf '{"ok":false,"message":"Invalid media kind."}\n'
                 exit 0
                 ;;
         esac
-        if out="$(nas200-media upload "$kind" "$subdir" "$fname" 2>&1)"; then
+        clen="${CONTENT_LENGTH:-0}"
+        case "$clen" in
+            ""|*[!0-9]*) clen=0 ;;
+        esac
+        if [ "$clen" -gt "$max_bytes" ]; then
+            cat >/dev/null
+            printf '{"ok":false,"message":"Upload too large (max %d bytes)."}\n' "$max_bytes"
+            exit 0
+        fi
+        if out="$(NAS200_MAX_UPLOAD_BYTES="$max_bytes" nas200-media upload "$kind" "$subdir" "$fname" 2>&1)"; then
             printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
         else
             printf '{"ok":false,"message":"%s"}\n' "$(json_esc "$out")"
@@ -789,7 +846,13 @@ EOF
                 ;;
             set_utc)
                 ts="$(get_form utc)"
-                if ! echo "$ts" | grep -qE '^20[2-9][0-9]-[0-1][0-9]-[0-3][0-9] [0-2][0-9]:[0-5][0-9]:[0-5][0-9]$'; then
+                case "$ts" in
+                    *[!0-9\ :-]*)
+                        printf '{"ok":false,"message":"Invalid UTC timestamp (expected YYYY-MM-DD HH:MM:SS)."}\n'
+                        exit 0
+                        ;;
+                esac
+                if ! printf '%s\n' "$ts" | grep -qE '^20[2-9][0-9]-[0-1][0-9]-[0-3][0-9] [0-2][0-9]:[0-5][0-9]:[0-5][0-9]$'; then
                     printf '{"ok":false,"message":"Invalid UTC timestamp (expected YYYY-MM-DD HH:MM:SS)."}\n'
                     exit 0
                 fi
@@ -886,8 +949,10 @@ EOF
         ;;
 
     update_usb|update_flash)
+        require_post_and_csrf
         target="${ACTION#update_}"
         if [ "$target" = "usb" ]; then
+            max_ota="$MAX_USB_OTA_BYTES"
             cfg_fstype="$(awk '$2=="/cfg"{print $3; exit}' /proc/mounts 2>/dev/null || true)"
             if [ -z "$cfg_fstype" ] || [ "$cfg_fstype" = "tmpfs" ]; then
                 # Drain POST body before responding so HTTP client doesn't see reset
@@ -895,24 +960,39 @@ EOF
                 printf '{"ok":false,"message":"USB A/B update requires booting from the USB OS (persistent /cfg, not Flash Rescue tmpfs)."}\n'
                 exit 0
             fi
+        else
+            max_ota="$MAX_FLASH_OTA_BYTES"
         fi
+        clen="${CONTENT_LENGTH:-0}"
+        case "$clen" in
+            ""|*[!0-9]*) clen=0 ;;
+        esac
+        if [ "$clen" -gt "$max_ota" ]; then
+            cat >/dev/null
+            printf '{"ok":false,"message":"OTA bundle too large (max %d bytes)."}\n' "$max_ota"
+            exit 0
+        fi
+        cleanup_ota_upload() {
+            remount_cfg rw
+            rm -rf /cfg/.ota_upload
+            sync
+            remount_cfg ro
+        }
+        trap cleanup_ota_upload EXIT INT TERM
         remount_cfg rw
         mkdir -p /cfg/.ota_upload
         upload_file="/cfg/.ota_upload/bundle.tar.gz"
-        # Stream POST body directly to disk-backed /cfg (never 32 MB RAM tmpfs!)
-        cat > "$upload_file"
+        # Stream POST body directly to disk-backed /cfg (never 32 MB RAM tmpfs!) with hard size cap
+        head -c "$((max_ota + 1))" > "$upload_file"
         sync
+        up_sz="$(stat -c %s "$upload_file" 2>/dev/null || ls -ln "$upload_file" 2>/dev/null | awk '{print $5}' || echo 0)"
+        if [ "$up_sz" -gt "$max_ota" ]; then
+            printf '{"ok":false,"message":"OTA bundle exceeds maximum allowed size."}\n'
+            exit 0
+        fi
         if out="$(nas200-update "$target" "$upload_file" 2>&1)"; then
-            remount_cfg rw
-            rm -rf /cfg/.ota_upload
-            sync
-            remount_cfg ro
             printf '{"ok":true,"message":"%s"}\n' "$(json_esc "$out")"
         else
-            remount_cfg rw
-            rm -rf /cfg/.ota_upload
-            sync
-            remount_cfg ro
             printf '{"ok":false,"message":"%s"}\n' "$(json_esc "$out")"
         fi
         ;;

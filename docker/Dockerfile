@@ -1,7 +1,8 @@
 FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    BUILDROOT_VERSION=2026.02.3
+    BUILDROOT_VERSION=2026.02.3 \
+    BUILDROOT_SHA256=5a59e7501b0b4ec52c41f4bfa79412320e0b37eae5f719605a258e8d0c6fc7fb
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
@@ -42,9 +43,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Download and unpack pinned Buildroot LTS inside the image
+# Download, verify SHA-256, and unpack pinned Buildroot LTS inside the image
 WORKDIR /opt
 RUN curl -fsSL "https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar.xz" -o buildroot.tar.xz \
+    && echo "${BUILDROOT_SHA256}  buildroot.tar.xz" | sha256sum -c - \
     && tar -xf buildroot.tar.xz \
     && mv "buildroot-${BUILDROOT_VERSION}" /opt/buildroot \
     && rm -f buildroot.tar.xz
