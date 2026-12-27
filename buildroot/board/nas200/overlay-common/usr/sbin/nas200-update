@@ -61,11 +61,26 @@ is_valid_sha256() {
 verify_tar_members() {
     bundle="$1"
     shift
-    # Reject Tar-Slip paths (../, leading /, subdirs) and unexpected files before extracting
+    # Reject Tar-Slip paths, non-regular entries (symlinks/hardlinks/devices/dirs), and duplicates
+    listing="$(gzip -dc "$bundle" | tar -tvf -)" || return 1
     entries="$(gzip -dc "$bundle" | tar -tf -)" || return 1
-    [ -n "$entries" ] || return 1
+    [ -n "$entries" ] && [ -n "$listing" ] || return 1
+
+    printf '%s\n' "$listing" | while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case "$line" in
+            -*) ;;
+            *)
+                echo "ERROR: non-regular archive entry rejected: ${line}" >&2
+                exit 1
+                ;;
+        esac
+    done || return 1
+
+    seen=" "
     printf '%s\n' "$entries" | while IFS= read -r member; do
         [ -n "$member" ] || continue
+        norm="${member#./}"
         ok=0
         for allowed in "$@"; do
             if [ "$member" = "$allowed" ] || [ "$member" = "./${allowed}" ]; then
@@ -77,6 +92,13 @@ verify_tar_members() {
             echo "ERROR: unexpected or unsafe archive entry: ${member}" >&2
             exit 1
         fi
+        case "$seen" in
+            *" ${norm} "*)
+                echo "ERROR: duplicate archive entry rejected: ${member}" >&2
+                exit 1
+                ;;
+        esac
+        seen="${seen}${norm} "
     done
 }
 
@@ -134,11 +156,15 @@ update_usb() {
     SLOT_A_VERSION="unknown"
     SLOT_B_VERSION="unknown"
     [ -r /cfg/bootstate ] && . /cfg/bootstate
+    case "$ACTIVE_SLOT" in A|B) ;; *) ACTIVE_SLOT="A" ;; esac
     is_valid_version "$SLOT_A_VERSION" || SLOT_A_VERSION="unknown"
     is_valid_version "$SLOT_B_VERSION" || SLOT_B_VERSION="unknown"
 
     booted="${ACTIVE_SLOT}"
-    [ -r /run/booted_slot ] && booted="$(cat /run/booted_slot)"
+    if [ -r /run/booted_slot ]; then
+        b_raw="$(tr -cd 'AB' < /run/booted_slot | cut -c1)"
+        [ -n "$b_raw" ] && booted="$b_raw"
+    fi
 
     if [ "$booted" = "A" ]; then
         target_slot="B"

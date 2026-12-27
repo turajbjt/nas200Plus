@@ -6,7 +6,32 @@ set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 STATE_DIR="/run/nas200-dl"
+MAX_CONCURRENT_JOBS=4
+umask 077
 mkdir -p "$STATE_DIR"
+chmod 700 "$STATE_DIR" 2>/dev/null || true
+
+redact_url() {
+    # Redact embedded http(s)://user:pass@ credentials before exposing URL in JSON/UI
+    printf '%s' "$1" | sed -E 's|^([Hh][Tt][Tt][Pp][Ss]?://)[^/@]+@|\1***@|'
+}
+
+count_active_jobs() {
+    n=0
+    for m in "${STATE_DIR}"/*.meta; do
+        [ -r "$m" ] || continue
+        st="$(sed -n 's/^STATUS=//p' "$m" | head -n 1)"
+        [ "$st" = "downloading" ] || continue
+        jid="$(sed -n 's/^ID=//p' "$m" | head -n 1)"
+        pf="${STATE_DIR}/${jid}.pid"
+        jp=""
+        [ -r "$pf" ] && jp="$(tr -cd '0-9' < "$pf")"
+        if [ -n "$jp" ] && kill -0 "$jp" 2>/dev/null; then
+            n=$((n + 1))
+        fi
+    done
+    echo "$n"
+}
 
 json_esc() {
     printf '%s' "$1" | tr -d '\000-\010\013-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g' | awk '{printf "%s%s", (NR>1?"\\n":""), $0}'
@@ -65,6 +90,12 @@ cmd_add() {
         ""|*[!0-9]*) limit_kb=0 ;;
     esac
 
+    active_cnt="$(count_active_jobs)"
+    if [ "$active_cnt" -ge "$MAX_CONCURRENT_JOBS" ]; then
+        echo "Too many active downloads (max ${MAX_CONCURRENT_JOBS} concurrent jobs)." >&2
+        return 1
+    fi
+
     dldir="$(find_download_dir)" || {
         echo "No SATA storage mounted under /srv/; mount a data drive before starting downloads." >&2
         return 1
@@ -74,6 +105,10 @@ cmd_add() {
     [ -n "$fname" ] || fname="$url"
     fname="$(sanitize_filename "$fname")"
     dest="${dldir}/${fname}"
+    if [ -L "$dest" ] || [ -d "$dest" ]; then
+        echo "Refusing to write download over symlink or directory: ${dest}" >&2
+        return 1
+    fi
 
     id="$(date -u +%s)-$$"
     meta="${STATE_DIR}/${id}.meta"
@@ -86,8 +121,9 @@ ID=${id}
 STATUS=downloading
 STARTED=$(date -u '+%Y-%m-%d %H:%M UTC')
 FILE=${dest}
-URL=${url}
+URL=$(redact_url "$url")
 EOF
+    chmod 600 "$meta" 2>/dev/null || true
 
     if command -v curl >/dev/null 2>&1; then
         limit_arg=""
@@ -95,7 +131,7 @@ EOF
         (
             # Restrict protocols & redirects strictly to HTTP/HTTPS (blocks file://, ftp://, etc.)
             # shellcheck disable=SC2086
-            if curl -fsSL --proto =http,https --proto-redir =http,https --max-redirs 5 -C - --retry 3 --connect-timeout 30 $limit_arg -o "$dest" -- "$url" >"$logf" 2>&1; then
+            if curl -fsSL --proto =http,https --proto-redir =http,https --max-redirs 5 --speed-limit 1 --speed-time 300 -C - --retry 3 --connect-timeout 30 $limit_arg -o "$dest" -- "$url" >"$logf" 2>&1; then
                 sed -i 's/^STATUS=.*/STATUS=done/' "$meta" 2>/dev/null || true
             else
                 if [ -f "$meta" ] && grep -q '^STATUS=cancelled$' "$meta" 2>/dev/null; then
@@ -128,7 +164,15 @@ EOF
 }
 
 cmd_cancel() {
-    id="$(printf '%s' "${1:-}" | tr -cd '0-9-')"
+    id="${1:-}"
+    case "$id" in
+        [0-9]*-[0-9]*)
+            case "$id" in
+                *[!0-9-]*) echo "Invalid job ID" >&2; return 1 ;;
+            esac
+            ;;
+        *) echo "Invalid job ID" >&2; return 1 ;;
+    esac
     meta="${STATE_DIR}/${id}.meta"
     pidf="${STATE_DIR}/${id}.pid"
     [ -r "$meta" ] || { echo "Job not found: $id" >&2; return 1; }
@@ -189,7 +233,7 @@ cmd_json() {
         first=0
         printf '{"id":"%s","status":"%s","started":"%s","file":"%s","url":"%s","size_mb":%s}' \
             "$(json_esc "$id")" "$(json_esc "$st")" "$(json_esc "$started")" \
-            "$(json_esc "$file")" "$(json_esc "$url")" "$mb"
+            "$(json_esc "$file")" "$(json_esc "$(redact_url "$url")")" "$mb"
     done
     printf ']'
 }

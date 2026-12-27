@@ -7,6 +7,8 @@ FEATURE_NFSD="0"
 [ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 [ -r /cfg/config/services.conf ] && . /cfg/config/services.conf
 [ "${FEATURE_NFSD}" = "1" ] && NFS_ENABLE="1"
+case "$NFS_THREADS" in ""|*[!0-9]*) NFS_THREADS="2" ;; esac
+[ "$NFS_THREADS" -ge 1 ] && [ "$NFS_THREADS" -le 8 ] || NFS_THREADS="2"
 
 case "${1:-}" in
     start)

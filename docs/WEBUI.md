@@ -90,8 +90,8 @@ Manages SSH/SFTP keys and credentials cleanly on the read-only SquashFS rootfs (
 ### Firmware Update (Atomic A/B)
 Performs SHA-256 verified over-the-air updates without touching `mtd3` (RedBoot):
 
-- **USB OS Slot A/B (Recommended):** Upload `nas200-usb-ota-v<VER>.tar.gz`. The upload streams directly to disk-backed `/cfg/.ota_upload` (never 32 MB RAM `/tmp`), verifies SHA-256 before and after writing to the **inactive** slot (`A` or `B`), and arms it for the next boot.
-  - After clicking **Reboot**, if the new slot boots cleanly and Dropbear comes up, it auto-promotes to `ACTIVE_SLOT`.
+- **USB OS Slot A/B (Recommended):** Upload `nas200-usb-ota-v<VER>.tar.gz`. The upload streams directly to disk-backed `/cfg/.ota_upload` (never 32 MB RAM `/tmp`), inspects archive members to block Tar-Slip, symlinks, and duplicate entries, verifies SHA-256 before and after writing to the **inactive** slot (`A` or `B`), and arms it for the next boot.
+  - After clicking **Reboot**, if the new slot boots cleanly and both Dropbear SSH and the Web UI (`httpd`) come up, it auto-promotes to `ACTIVE_SLOT`.
   - If it fails twice, `nas200-preinit` automatically rolls back to the previous working slot.
   - *(Blocked while in Flash Rescue mode since `/cfg` is RAM-backed `tmpfs`.)*
 - **Internal Flash Rescue (`mtd0` + `mtd1`):** Upload `nas200-flash-ota-v<VER>.tar.gz` only when updating the kernel or Flash Rescue bootstrapper. Enforces a `6,016 KiB` rootfs cap so the final 128 KiB erase block holding the SerComm PID is never touched.
@@ -141,7 +141,7 @@ Use **Sample Now** for an immediate data point or enable **Live 5s polling** to 
 ### Download Manager (Headless Overnight)
 Queues background HTTP/HTTPS downloads (`curl` with `mbedTLS` + CA certificates and `-C -` resume) directly onto mounted SATA storage (`/srv/data/downloads`):
 
-- **HTTP / HTTPS URL:** Paste any direct `http://` or `https://` file URL.
+- **HTTP / HTTPS URL:** Paste any direct `http://` or `https://` file URL (up to 4 concurrent background jobs; embedded credentials are redacted from UI status output and symlink targets are rejected).
 - **Save As (optional):** Override the output filename (sanitized automatically to `[A-Za-z0-9._-]`).
 - **Rate Limit KB/s:** Set `0` for full speed or a cap (e.g., `2000` for ~2 MB/s) so overnight downloads don't saturate your LAN.
 - Click **Start Background Download**. Jobs keep running after you close your browser; click **Cancel** to stop an active job or **Clear Finished** to clear completed/failed history (downloaded files remain in `/srv/data/downloads`).

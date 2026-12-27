@@ -13,10 +13,13 @@ case "$1" in
             SLOT_A_VERSION="unknown"
             SLOT_B_VERSION="unknown"
             . /cfg/bootstate
+            case "$ACTIVE_SLOT" in A|B) ;; *) ACTIVE_SLOT="A" ;; esac
+            case "$PENDING_SLOT" in ""|A|B) ;; *) PENDING_SLOT="" ;; esac
 
-            booted="$(cat /run/booted_slot 2>/dev/null || echo "$ACTIVE_SLOT")"
-            # Confirm core daemons are alive before promoting a pending A/B update
-            if [ -n "$PENDING_SLOT" ] && [ "$PENDING_SLOT" = "$booted" ] && pidof dropbear >/dev/null 2>&1; then
+            booted="$(tr -cd 'AB' < /run/booted_slot 2>/dev/null | cut -c1)"
+            [ -n "$booted" ] || booted="$ACTIVE_SLOT"
+            # Confirm core daemons (SSH + Web UI) are alive before promoting a pending A/B update
+            if [ -n "$PENDING_SLOT" ] && [ "$PENDING_SLOT" = "$booted" ] && pidof dropbear >/dev/null 2>&1 && pidof httpd >/dev/null 2>&1; then
                 mount -o remount,rw /cfg 2>/dev/null || true
                 cat > /cfg/bootstate.tmp <<EOF
 ACTIVE_SLOT=${booted}

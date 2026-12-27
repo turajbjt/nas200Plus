@@ -53,14 +53,15 @@ jobs:
           python3 -m py_compile tools/mkfw.py tools/mkusb.py tools/bump_release.py tools/test_mkfw.py
           make test-unit
 
-      - name: Web UI inline JavaScript syntax check
+      - name: Web UI inline JavaScript syntax & DOM safety check
         run: |
           python3 -c "import pathlib, re, subprocess; js = re.search(r'<script>(.*)</script>', pathlib.Path('webui/index.html').read_text(), re.S).group(1); subprocess.run(['node', '--check'], input=js, text=True, check=True)"
+          ! grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|javascript:' webui/index.html
 
       - name: Compile nas200-tools host hardened check (-Wall -Wextra -Werror)
         run: |
           make -C buildroot/package/nas200-tools/src \
-            CC=gcc CFLAGS="-O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Wformat=2 -Wshadow" all
+            CC=gcc CFLAGS="-O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wstrict-prototypes" all
           make -C buildroot/package/nas200-tools/src clean
 
   build-and-qemu:
@@ -141,9 +142,11 @@ jobs:
         if: steps.ver.outputs.skip_build != 'true'
         run: make test-qemu VERSION="${{ steps.ver.outputs.version }}"
 
-      - name: Package compressed release bundle & SHA256SUMS
+      - name: Package compressed release bundle & verify SHA256SUMS
         if: steps.ver.outputs.skip_build != 'true'
-        run: make release-bundle VERSION="${{ steps.ver.outputs.version }}"
+        run: |
+          make release-bundle VERSION="${{ steps.ver.outputs.version }}"
+          (cd out/release && sha256sum -c SHA256SUMS.txt)
 
       - name: Upload workflow artifacts
         if: steps.ver.outputs.skip_build != 'true'
@@ -226,5 +229,5 @@ jobs:
             gh release edit "${TAG}" --title "NAS200+ ${TAG} (Beta)" --notes-file /tmp/release-notes.md --latest
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${TAG}" "${ASSETS[@]}" --title "NAS200+ ${TAG} (Beta)" --notes-file /tmp/release-notes.md --latest
+            gh release create "${TAG}" "${ASSETS[@]}" --target "$(git rev-parse HEAD)" --title "NAS200+ ${TAG} (Beta)" --notes-file /tmp/release-notes.md --latest
           fi

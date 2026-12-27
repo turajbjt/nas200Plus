@@ -63,6 +63,7 @@ $(OUT_FLASH)/.config: buildroot/configs/nas200_flash_defconfig buildroot/board/n
 		nas200_flash_defconfig
 
 flash: $(OUT_FLASH)/.config
+	rm -rf $(OUT_FLASH)/build/nas200-tools-*
 	$(DOCKER_RUN) make -C /opt/buildroot \
 		O=/work/$(OUT_FLASH) \
 		BR2_EXTERNAL=/work/buildroot
@@ -103,6 +104,7 @@ $(OUT_USB)/.config: buildroot/configs/nas200_usb_defconfig buildroot/board/nas20
 	fi
 
 usb: $(OUT_USB)/.config
+	rm -rf $(OUT_USB)/build/nas200-tools-*
 	$(DOCKER_RUN) make -C /opt/buildroot \
 		O=/work/$(OUT_USB) \
 		BR2_EXTERNAL=/work/buildroot

@@ -164,13 +164,26 @@ grep -q '^\$' /cfg/config/root.passhash
 grep -Fq "$(cat /cfg/config/root.passhash)" /etc/shadow
 EOF
 
-# Verify strict Web UI input filtering & sanitized diagnostic bundle download
+# Verify strict Web UI input filtering, BusyBox httpd -d leading-dash handling, CSRF, & sanitized diagnostic bundle download
 curl -sf -u admin:nas200 -X POST \
     --data-urlencode "keys=command=\"id\" ssh-ed25519 AAAA" \
     "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=ssh" | grep -q '"ok":false'
+curl -sf -u admin:nas200 -X POST \
+    --data-urlencode "hostname=-badhost" \
+    --data-urlencode "mode=dhcp" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=network" | grep -q '"ok":false'
+curl -sf -u admin:nas200 -X POST \
+    --data-urlencode "hostname=nas200" \
+    --data-urlencode "mode=static" \
+    --data-urlencode "ipaddr=192.168.1.200" \
+    --data-urlencode "netmask=255.0.255.0" \
+    "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=network" | grep -q '"ok":false'
 curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=diag" > "$TMPDIR/diag.txt"
 grep -q "NAS200+ Sanitized Diagnostic Bundle" "$TMPDIR/diag.txt"
 ! grep -q "nas200-test-pw!" "$TMPDIR/diag.txt"
+# Verify /srv/data is mounted with nodev,nosuid hardening
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 "awk '\$2==\"/srv/data\"{print \$4}' /proc/mounts | grep -q 'nosuid'"
+ssh "${SSH_OPTS[@]}" root@127.0.0.1 "awk '\$2==\"/srv/data\"{print \$4}' /proc/mounts | grep -q 'nodev'"
 
 # Verify optional features default to OFF (minimal overhead) before opting in
 ssh "${SSH_OPTS[@]}" root@127.0.0.1 "command -v curl minidlnad LCDd lsusb stty nas200-stream >/dev/null"
@@ -207,13 +220,21 @@ cat /run/nas200-dl/* 2>&1 >&2 || true
 exit 1
 EOF
 
-# Photo Manager upload, list, and binary stream
+# Verify download manager redacts embedded credentials in JSON status
+curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=downloads" > "$TMPDIR/dl_list.json"
+grep -q '\*\*\*@127.0.0.1' "$TMPDIR/dl_list.json"
+! grep -q 'admin:nas200@127.0.0.1' "$TMPDIR/dl_list.json"
+
+# Photo Manager upload, list, and binary stream (+ dotfile & method hardening)
 printf '\x89PNG\r\n\x1a\nTESTPHOTO1234567890' > "$TMPDIR/sample.png"
 curl -sf -u admin:nas200 -X POST --data-binary "@${TMPDIR}/sample.png" \
     "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=media_upload&kind=photo&dir=&name=sample.png" | grep -q '"ok":true'
 curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/api.cgi?action=media&kind=photo&dir=" | grep -q '"sample.png"'
 curl -sf -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/media.cgi?kind=photo&path=sample.png" > "$TMPDIR/sample_dl.png"
 diff -u "$TMPDIR/sample.png" "$TMPDIR/sample_dl.png"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/media.cgi?kind=photo&path=.hidden.png")" = "400" ]
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/media.cgi?kind=photo&path=sample.png")" = "405" ]
+[ "$(curl -sI -o /dev/null -w '%{http_code}' -u admin:nas200 "http://127.0.0.1:${HTTP_PORT}/cgi-bin/media.cgi?kind=photo&path=sample.png")" = "200" ]
 
 # Web Audio Streamer upload, list, and HTTP 206 Partial Content byte-range seeking
 printf 'ID3AUDIOSTREAMTEST0123456789ABCDEF' > "$TMPDIR/track.mp3"

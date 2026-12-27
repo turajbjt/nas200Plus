@@ -3,7 +3,14 @@
 
 case "${1:-}" in
 bound|renew)
-	clean_ntp="$(printf '%s' "${ntpsrv:-}" | tr -cd 'a-zA-Z0-9. -')"
+	clean_ntp=""
+	for tok in ${ntpsrv:-}; do
+		tok="$(printf '%s' "$tok" | tr -cd 'a-zA-Z0-9.-' | cut -c1-128)"
+		case "$tok" in
+			""|-*|*-|.*|*.|*..*|*.-*|*-.*) continue ;;
+			*[A-Za-z0-9]*) clean_ntp="${clean_ntp}${clean_ntp:+ }${tok}" ;;
+		esac
+	done
 	if [ -n "$clean_ntp" ]; then
 		printf '%s\n' "$clean_ntp" > /var/run/udhcpc-ntpsrv
 	else

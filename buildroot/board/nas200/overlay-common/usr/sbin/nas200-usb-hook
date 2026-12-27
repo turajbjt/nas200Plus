@@ -35,17 +35,45 @@ cmd_json() {
     printf ']}'
 }
 
+is_safe_root_file() {
+    p="$1"
+    [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ] || return 1
+    [ -d /cfg/config ] && [ ! -L /cfg/config ] || return 1
+    dir_stat="$(stat -c '%u %a' /cfg/config 2>/dev/null || echo '')"
+    file_stat="$(stat -c '%u %a' "$p" 2>/dev/null || echo '')"
+    [ -n "$dir_stat" ] && [ -n "$file_stat" ] || return 1
+    case "$dir_stat" in
+        "0 "??[0145])
+            case "$dir_stat" in "0 "?[0145]?) ;; *) return 1 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+    case "$file_stat" in
+        "0 "??[0145])
+            case "$file_stat" in "0 "?[0145]?) ;; *) return 1 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
 cmd_hotplug() {
     act="${ACTION:-add}"
     dev="${MDEV:-}"
+    case "$act" in
+        add|remove) ;;
+        *) return 0 ;;
+    esac
     case "$dev" in
-        ttyUSB[0-9]*|ttyACM[0-9]*) ;;
+        ttyUSB[0-9]|ttyACM[0-9]) ;;
         *) return 0 ;;
     esac
     logger -t nas200-usb "USB serial hotplug: action=${act} dev=/dev/${dev}" 2>/dev/null || true
 
-    # Notify optional LCD service if configured for this device
-    if [ -r /cfg/config/lcd.conf ] && [ -x /etc/init.d/S54lcd ]; then
+    # Notify optional LCD service only if USB/LCD feature is enabled and configured for this device
+    FEATURE_USB_LCD="0"
+    [ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
+    if [ "$FEATURE_USB_LCD" = "1" ] && [ -r /cfg/config/lcd.conf ] && [ -x /etc/init.d/S54lcd ]; then
         LCD_MODE="off"; LCD_DEV=""
         . /cfg/config/lcd.conf
         if [ "$LCD_MODE" != "off" ] && [ "$LCD_DEV" = "/dev/${dev}" ]; then
@@ -57,8 +85,8 @@ cmd_hotplug() {
         fi
     fi
 
-    # Optional user expansion hook (must be regular file, not symlink, executable)
-    if [ -f /cfg/config/usb-hook.sh ] && [ ! -L /cfg/config/usb-hook.sh ] && [ -x /cfg/config/usb-hook.sh ]; then
+    # Optional user expansion hook (must be regular file, root-owned, not group/world-writable)
+    if is_safe_root_file /cfg/config/usb-hook.sh; then
         ACTION="$act" MDEV="$dev" /cfg/config/usb-hook.sh >/dev/null 2>&1 &
     fi
 }

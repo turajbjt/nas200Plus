@@ -11,9 +11,23 @@ FEATURE_USB_LCD="0"
 [ -r /cfg/config/health.conf ] && . /cfg/config/health.conf
 [ -r /cfg/config/features.conf ] && . /cfg/config/features.conf
 
+is_safe_cfg_file() {
+    p="$1"
+    [ -f "$p" ] && [ ! -L "$p" ] && [ -r "$p" ] || return 1
+    [ -d /cfg/config ] && [ ! -L /cfg/config ] || return 1
+    dstat="$(stat -c '%u %a' /cfg/config 2>/dev/null || echo '')"
+    fstat="$(stat -c '%u %a' "$p" 2>/dev/null || echo '')"
+    case "$dstat" in "0 "??[0145]) case "$dstat" in "0 "?[0145]?) ;; *) return 1 ;; esac ;; *) return 1 ;; esac
+    case "$fstat" in "0 "??[0145]) case "$fstat" in "0 "?[0145]?) ;; *) return 1 ;; esac ;; *) return 1 ;; esac
+    return 0
+}
+
 rebuild_crontab() {
+    umask 077
     mkdir -p /var/spool/cron/crontabs
+    chmod 700 /var/spool/cron/crontabs
     : > /var/spool/cron/crontabs/root
+    chmod 600 /var/spool/cron/crontabs/root
     if [ "${FEATURE_TELEMETRY}" = "1" ]; then
         echo "* * * * * /usr/sbin/nas200-telemetry sample" >> /var/spool/cron/crontabs/root
     fi
@@ -23,7 +37,7 @@ rebuild_crontab() {
     if [ "${NTP_ENABLE}" = "1" ]; then
         echo "*/15 * * * * /usr/sbin/nas200-ntp ensure" >> /var/spool/cron/crontabs/root
     fi
-    if [ -r /cfg/config/crontab ]; then
+    if is_safe_cfg_file /cfg/config/crontab; then
         grep -vE '/usr/sbin/nas200-(health|ntp|telemetry)' /cfg/config/crontab >> /var/spool/cron/crontabs/root 2>/dev/null || true
     fi
 }

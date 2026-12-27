@@ -13,12 +13,21 @@ fi
 
 apply_hash() {
     hash="$1"
-    nl='
-'
-    cr="$(printf '\r')"
+    [ "${#hash}" -ge 12 ] && [ "${#hash}" -le 256 ] || {
+        echo "nas200-passwd: invalid password hash length" >&2
+        return 1
+    }
     case "$hash" in
-        ""|*:*|*"$nl"*|*"$cr"*)
-            echo "nas200-passwd: invalid password hash" >&2
+        '$1$'?*|'$5$'?*|'$6$'?*|'$2a$'?*|'$2b$'?*|'$y$'?*)
+            case "$hash" in
+                *[!A-Za-z0-9./\$]*)
+                    echo "nas200-passwd: invalid password hash characters" >&2
+                    return 1
+                    ;;
+            esac
+            ;;
+        *)
+            echo "nas200-passwd: invalid password hash format" >&2
             return 1
             ;;
     esac

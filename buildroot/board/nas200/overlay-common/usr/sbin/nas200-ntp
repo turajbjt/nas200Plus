@@ -27,8 +27,12 @@ collect_servers() {
     SEEN=""
     COUNT=0
     for s in $RAW; do
-        s="$(printf '%s' "$s" | tr -cd 'a-zA-Z0-9.-')"
-        case "$s" in ""|-*) continue ;; esac
+        s="$(printf '%s' "$s" | tr -cd 'a-zA-Z0-9.-' | cut -c1-128)"
+        case "$s" in
+            ""|-*|*-|.*|*.|*..*|*.-*|*-.*) continue ;;
+            *[A-Za-z0-9]*) ;;
+            *) continue ;;
+        esac
         case " $SEEN " in *" $s "*) continue ;; esac
         SEEN="$SEEN $s"
         printf '%s\n' "$s"

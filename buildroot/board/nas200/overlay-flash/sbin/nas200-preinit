@@ -61,13 +61,20 @@ echo "NAS200+ preinit: found config partition at ${cfg_dev}"
 e2fsck -p "$cfg_dev" >/dev/null 2>&1 || true
 mount -t ext4 -o rw,noatime "$cfg_dev" /mnt/cfg || fallback_rescue "failed to mount ${cfg_dev}"
 
-# Read A/B bootstate
+# Read & sanitize A/B bootstate
 ACTIVE_SLOT="A"
 PENDING_SLOT=""
 BOOT_TRIES="0"
 SLOT_A_VERSION="unknown"
 SLOT_B_VERSION="unknown"
 [ -r /mnt/cfg/bootstate ] && . /mnt/cfg/bootstate
+case "$ACTIVE_SLOT" in A|B) ;; *) ACTIVE_SLOT="A" ;; esac
+case "$PENDING_SLOT" in ""|A|B) ;; *) PENDING_SLOT="" ;; esac
+case "$BOOT_TRIES" in [0-9]) ;; *) BOOT_TRIES="0" ;; esac
+SLOT_A_VERSION="$(printf '%s' "$SLOT_A_VERSION" | tr -cd 'A-Za-z0-9._+-' | cut -c1-32)"
+SLOT_B_VERSION="$(printf '%s' "$SLOT_B_VERSION" | tr -cd 'A-Za-z0-9._+-' | cut -c1-32)"
+[ -n "$SLOT_A_VERSION" ] || SLOT_A_VERSION="unknown"
+[ -n "$SLOT_B_VERSION" ] || SLOT_B_VERSION="unknown"
 
 TARGET_SLOT="$ACTIVE_SLOT"
 if [ -n "$PENDING_SLOT" ]; then

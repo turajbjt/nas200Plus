@@ -19,8 +19,17 @@ file_size() {
 
 get_root() {
     case "$1" in
-        photo) echo "$PHOTOS_DIR" ;;
-        audio) echo "$AUDIO_DIR" ;;
+        photo) d="$PHOTOS_DIR" ;;
+        audio) d="$AUDIO_DIR" ;;
+        *) return 1 ;;
+    esac
+    case "$d" in
+        /srv/?*)
+            case "$d" in
+                */|*//*|*..*|*/.*|*[!A-Za-z0-9/_.-]*) return 1 ;;
+                *) echo "$d"; return 0 ;;
+            esac
+            ;;
         *) return 1 ;;
     esac
 }
@@ -45,10 +54,14 @@ resolve_inside() {
     rel="${2:-}"
     [ "${#rel}" -le 256 ] || return 1
     case "$rel" in
-        *..*|/*|-*|*\\*|*//*|*[!A-Za-z0-9._\ /+-]*) return 1 ;;
+        *..*|/*|*/|.*|*/.*|-*|*\\*|*//*|*[!A-Za-z0-9._\ /+-]*) return 1 ;;
     esac
     [ -d "$root_dir" ] || return 1
     root_real="$(realpath "$root_dir" 2>/dev/null)" || return 1
+    case "$root_real" in
+        /srv/?*) ;;
+        *) return 1 ;;
+    esac
     if [ -z "$rel" ]; then
         echo "$root_real"
         return 0
@@ -88,10 +101,13 @@ cmd_list() {
     printf '{"ok":true,"root":"%s","subdir":"%s","dirs":[' \
         "$(json_esc "$root_dir")" "$(json_esc "$subdir")"
     first=1
+    dcount=0
     for entry in "$target"/*; do
         [ -d "$entry" ] && [ ! -L "$entry" ] || continue
         name="$(basename "$entry")"
         case "$name" in .*) continue ;; esac
+        dcount=$((dcount + 1))
+        [ "$dcount" -le 500 ] || break
         [ -n "$subdir" ] && rel="${subdir}/${name}" || rel="$name"
         [ "$first" -eq 1 ] || printf ','
         first=0
@@ -99,11 +115,14 @@ cmd_list() {
     done
     printf '],"files":['
     first=1
+    fcount=0
     for entry in "$target"/*; do
         [ -f "$entry" ] && [ ! -L "$entry" ] || continue
         name="$(basename "$entry")"
         case "$name" in .*) continue ;; esac
         is_allowed_ext "$kind" "$name" || continue
+        fcount=$((fcount + 1))
+        [ "$fcount" -le 2000 ] || break
         [ -n "$subdir" ] && rel="${subdir}/${name}" || rel="$name"
         bytes="$(file_size "$entry")"
         case "$bytes" in ""|*[!0-9]*) bytes=0 ;; esac
@@ -175,10 +194,10 @@ cmd_save_upload() {
     head -c "$((max_bytes + 1))" > "$tmp"
     sz="$(file_size "$tmp")"
     case "$sz" in ""|*[!0-9]*) sz=0 ;; esac
-    if [ "$sz" -gt "$max_bytes" ]; then
+    if [ "$sz" -le 0 ] || [ "$sz" -gt "$max_bytes" ]; then
         rm -f "$tmp"
         trap - EXIT INT TERM
-        echo "Upload exceeds maximum allowed size (${max_bytes} bytes)" >&2
+        echo "Upload is empty or exceeds maximum allowed size (${max_bytes} bytes)" >&2
         return 1
     fi
     mv -f "$tmp" "$dest"

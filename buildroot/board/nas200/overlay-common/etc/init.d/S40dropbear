@@ -8,6 +8,7 @@ remount_cfg() {
 }
 
 start_ssh() {
+    umask 077
     mkdir -p /run/dropbear
     chmod 700 /run/dropbear
     if [ ! -f /cfg/ssh/dropbear_ed25519_host_key ]; then
@@ -33,10 +34,14 @@ start_ssh() {
     fi
 
     # Ensure root has a usable initial password ("nas200") on first boot unless customized in /cfg/config/root.passhash
+    applied_pw=0
     if [ -r /cfg/config/root.passhash ] && [ -s /cfg/config/root.passhash ]; then
         hash="$(head -n 1 /cfg/config/root.passhash | tr -d '\r\n')"
-        nas200-passwd set-hash "$hash" 2>/dev/null || true
-    else
+        if nas200-passwd set-hash "$hash" 2>/dev/null; then
+            applied_pw=1
+        fi
+    fi
+    if [ "$applied_pw" -ne 1 ]; then
         printf 'nas200\n' | nas200-passwd set >/dev/null 2>&1 || true
     fi
 

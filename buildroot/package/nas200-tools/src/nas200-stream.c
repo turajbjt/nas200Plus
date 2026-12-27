@@ -30,9 +30,33 @@ static void send_err(const char *status, const char *msg)
 	       "Content-Type: text/plain; charset=utf-8\r\n"
 	       "Cache-Control: no-store\r\n"
 	       "X-Content-Type-Options: nosniff\r\n"
+	       "X-Frame-Options: DENY\r\n"
+	       "Referrer-Policy: no-referrer\r\n"
 	       "Content-Security-Policy: default-src 'none'\r\n"
 	       "\r\n%s\n",
 	       status, msg);
+}
+
+static int is_safe_rel_arg(const char *rel)
+{
+	size_t len;
+
+	if (!rel || *rel == '\0')
+		return 0;
+	len = strlen(rel);
+	if (len > 256)
+		return 0;
+	if (rel[0] == '/' || rel[0] == '.' || rel[0] == '-' || rel[len - 1] == '/')
+		return 0;
+	if (strstr(rel, "..") != NULL || strstr(rel, "//") != NULL ||
+	    strstr(rel, "/.") != NULL || strchr(rel, '\\') != NULL)
+		return 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)rel[i];
+		if (c < 0x20 || c > 0x7e)
+			return 0;
+	}
+	return 1;
 }
 
 static const char *mime_for_file(const char *kind, const char *path)
@@ -135,11 +159,11 @@ static int parse_range(const char *hdr, off_t total, off_t *out_start, off_t *ou
 
 int main(int argc, char **argv)
 {
-	const char *kind, *root_arg, *rel_arg, *mime, *range_env;
+	const char *kind, *root_arg, *rel_arg, *mime, *range_env, *method_env;
 	char root_real[PATH_MAX], joined[PATH_MAX], target_real[PATH_MAX];
 	size_t root_len;
 	struct stat st;
-	int fd, has_range = 0;
+	int fd, has_range = 0, is_head = 0;
 	off_t start = 0, end = 0, remaining;
 	unsigned char buf[32768];
 
@@ -154,15 +178,23 @@ int main(int argc, char **argv)
 	root_arg = argv[2];
 	rel_arg = argv[3];
 
-	while (*rel_arg == '/')
-		rel_arg++;
-	if (*rel_arg == '\0' || strstr(rel_arg, "..") != NULL) {
+	method_env = getenv("REQUEST_METHOD");
+	if (method_env && strcmp(method_env, "HEAD") == 0)
+		is_head = 1;
+
+	if (!is_safe_rel_arg(rel_arg)) {
 		send_err("400 Bad Request", "Invalid media path");
 		return 0;
 	}
 
 	if (!realpath(root_arg, root_real)) {
 		send_err("404 Not Found", "Media directory not found");
+		return 0;
+	}
+
+	root_len = strlen(root_real);
+	if (root_len <= 1) {
+		send_err("403 Forbidden", "Invalid media root");
 		return 0;
 	}
 
@@ -176,9 +208,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
-	root_len = strlen(root_real);
 	if (strncmp(target_real, root_real, root_len) != 0 ||
-	    (target_real[root_len] != '/' && root_real[root_len - 1] != '/')) {
+	    target_real[root_len] != '/') {
 		send_err("403 Forbidden", "Path outside media root");
 		return 0;
 	}
@@ -209,7 +240,9 @@ int main(int argc, char **argv)
 			       "Content-Range: bytes */%lld\r\n"
 			       "Content-Length: 0\r\n"
 			       "Cache-Control: no-store\r\n"
-			       "X-Content-Type-Options: nosniff\r\n\r\n",
+			       "X-Content-Type-Options: nosniff\r\n"
+			       "X-Frame-Options: DENY\r\n"
+			       "Referrer-Policy: no-referrer\r\n\r\n",
 			       (long long)st.st_size);
 			return 0;
 		}
@@ -229,6 +262,8 @@ int main(int argc, char **argv)
 		       "Content-Length: %lld\r\n"
 		       "Cache-Control: private, max-age=300\r\n"
 		       "X-Content-Type-Options: nosniff\r\n"
+		       "X-Frame-Options: DENY\r\n"
+		       "Referrer-Policy: no-referrer\r\n"
 		       "Content-Security-Policy: default-src 'none'; sandbox\r\n"
 		       "\r\n",
 		       mime, (long long)start, (long long)end,
@@ -240,11 +275,18 @@ int main(int argc, char **argv)
 		       "Content-Length: %lld\r\n"
 		       "Cache-Control: private, max-age=300\r\n"
 		       "X-Content-Type-Options: nosniff\r\n"
+		       "X-Frame-Options: DENY\r\n"
+		       "Referrer-Policy: no-referrer\r\n"
 		       "Content-Security-Policy: default-src 'none'; sandbox\r\n"
 		       "\r\n",
 		       mime, (long long)remaining);
 	}
 	fflush(stdout);
+
+	if (is_head) {
+		close(fd);
+		return 0;
+	}
 
 	while (remaining > 0) {
 		size_t want = (remaining > (off_t)sizeof(buf)) ? sizeof(buf) : (size_t)remaining;

@@ -3,6 +3,7 @@
  * Adapted for Tier 3 NAS200+ (/cfg/config/hardware.conf, /srv/ volumes,
  * skips USB OS stick so SATA drive LEDs & idle detection stay accurate).
  */
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -63,6 +64,18 @@ static int cmp_disk(const void *a, const void *b)
 	return strcmp((const char *)a, (const char *)b);
 }
 
+static int is_sd_disk_name(const char *name)
+{
+	size_t len = strlen(name);
+	if (len < 3 || len > 15 || name[0] != 's' || name[1] != 'd')
+		return 0;
+	for (size_t i = 2; i < len; i++) {
+		if (!islower((unsigned char)name[i]))
+			return 0;
+	}
+	return 1;
+}
+
 static int find_sata_disks(char disks[2][32])
 {
 	DIR *dir = opendir("/sys/block");
@@ -74,7 +87,7 @@ static int find_sata_disks(char disks[2][32])
 		return 0;
 	while ((de = readdir(dir)) != NULL && total < 8) {
 		char sys_path[64], resolved[PATH_MAX], dev_path[32];
-		if (strncmp(de->d_name, "sd", 2) != 0 || strlen(de->d_name) > 15)
+		if (!is_sd_disk_name(de->d_name))
 			continue;
 		snprintf(sys_path, sizeof(sys_path), "/sys/block/%.15s", de->d_name);
 		if (!realpath(sys_path, resolved))
@@ -111,6 +124,8 @@ static int disk_is_active(const char *dev)
 		return 0;
 	if (pipe(pfd) != 0)
 		return 1;
+	(void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
 
 	pid = fork();
 	if (pid < 0) {
@@ -213,6 +228,14 @@ int main(void)
 		int smart_fan = read_conf_int("SMART_FAN", 1);
 		int fan_off_min = read_conf_int("FAN_OFF_MINUTES", 20);
 		int full_pct = read_conf_int("DISK_FULL_PERCENT", 95);
+		if (fan_off_min < 0)
+			fan_off_min = 0;
+		else if (fan_off_min > 1440)
+			fan_off_min = 1440;
+		if (full_pct < 50)
+			full_pct = 50;
+		else if (full_pct > 100)
+			full_pct = 100;
 		char disks[2][32];
 		int ndisks = find_sata_disks(disks);
 		int active = 0;

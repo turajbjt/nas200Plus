@@ -51,7 +51,7 @@ Manages internal SATA drives, MD RAID arrays, spindown, and integrity scrubs (au
 
 ```bash
 nas200-storage status        # List SATA data disks, mounted /srv/* volumes, and /proc/mdstat
-nas200-storage mount         # Assemble MD RAID arrays & mount volumes at /srv/data, /srv/disk2
+nas200-storage mount         # Assemble MD RAID arrays & mount volumes at /srv/data, /srv/disk2 (noatime,nodev,nosuid)
 nas200-storage umount        # Cleanly unmount /srv/* and stop MD arrays
 nas200-storage spindown all  # Put all internal SATA drives into standby (hdparm -y)
 nas200-storage spindown /dev/sda
@@ -301,12 +301,12 @@ dmesg | tail -n 60           # Kernel boot/driver messages
 
 Because the root filesystem is read-only SquashFS, place all custom automation under `/cfg/config/`:
 
-- **Persistent Cron Jobs (`/cfg/config/crontab`):** Appended automatically by `S55nas200-daemons` on every boot/restart:
+- **Persistent Cron Jobs (`/cfg/config/crontab`):** Appended automatically by `S55nas200-daemons` on every boot/restart (must be a regular root-owned file, not group/world-writable):
   ```bash
   mount -o remount,rw /cfg
   echo "0 3 * * 0 /usr/sbin/nas200-storage scrub" >> /cfg/config/crontab
   sync && mount -o remount,ro /cfg
   /etc/init.d/S55nas200-daemons restart
   ```
-- **Front Backup Button Hook (`/cfg/config/backup-hook.sh`):** Make executable (`chmod +x`) to run a custom backup script whenever the physical front **Backup** button is pressed (`nas200-buttond`).
-- **USB Serial Hotplug Hook (`/cfg/config/usb-hook.sh`):** Make executable to react to `/dev/ttyUSB*` or `/dev/ttyACM*` plug/unplug events (receives `ACTION=add|remove` and `MDEV=ttyUSB0`).
+- **Front Backup Button Hook (`/cfg/config/backup-hook.sh`):** Make executable (`chmod 700`) and root-owned to run a custom backup script whenever the physical front **Backup** button is pressed (`nas200-buttond`, direct `exec`, 2s debounce).
+- **USB Serial Hotplug Hook (`/cfg/config/usb-hook.sh`):** Make executable (`chmod 700`) and root-owned to react to `/dev/ttyUSB[0-9]` or `/dev/ttyACM[0-9]` plug/unplug events (receives `ACTION=add|remove` and `MDEV=ttyUSB0`).

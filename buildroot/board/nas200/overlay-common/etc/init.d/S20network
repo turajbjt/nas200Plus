@@ -3,6 +3,13 @@
 
 CONF="/cfg/config/network.conf"
 
+is_ipv4() {
+    case "$1" in
+        *[!0-9.]*|"") return 1 ;;
+    esac
+    printf '%s\n' "$1" | awk -F. 'NF==4 { for(i=1;i<=4;i++) if($i!~/^[0-9]+$/||$i+0>255) exit 1; exit 0 } { exit 1 }'
+}
+
 start_net() {
     ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
     [ -d /sys/class/net/eth0 ] || { echo "S20network: eth0 not found"; return 0; }
@@ -15,6 +22,15 @@ start_net() {
     DNS="192.168.1.1"
     NTP_SERVER="pool.ntp.org"
     [ -r "$CONF" ] && . "$CONF"
+
+    # Re-validate sourced config values so a corrupted network.conf cannot brick connectivity
+    [ "$MODE" = "static" ] || MODE="dhcp"
+    HOSTNAME="$(printf '%s' "$HOSTNAME" | tr -cd 'A-Za-z0-9-' | cut -c1-63)"
+    case "$HOSTNAME" in ""|-*|*-) HOSTNAME="nas200" ;; esac
+    is_ipv4 "$IPADDR" || IPADDR="192.168.1.200"
+    is_ipv4 "$NETMASK" || NETMASK="255.255.255.0"
+    [ -z "$GATEWAY" ] || is_ipv4 "$GATEWAY" || GATEWAY=""
+    [ -z "$DNS" ] || is_ipv4 "$DNS" || DNS=""
 
     ip link set eth0 up
     ip addr flush dev eth0 2>/dev/null || true
@@ -29,6 +45,7 @@ start_net() {
             echo "S20network: DHCP failed, falling back to ${IPADDR}/${NETMASK}"
             ifconfig eth0 "$IPADDR" netmask "$NETMASK" up
             [ -n "$GATEWAY" ] && route add default gw "$GATEWAY" eth0 2>/dev/null || true
+            [ -n "$DNS" ] && printf 'nameserver %s\n' "$DNS" > /tmp/resolv.conf
         else
             # Keep background renewal daemon running
             udhcpc -i eth0 -x "hostname:${HOSTNAME}" -b -p /run/udhcpc.pid >/dev/null 2>&1 || true

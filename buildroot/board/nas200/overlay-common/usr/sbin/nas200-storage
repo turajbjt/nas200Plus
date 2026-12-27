@@ -58,7 +58,7 @@ cmd_mount() {
         fi
         mkdir -p "$mp"
         if ! grep -q " ${mp} " /proc/mounts; then
-            if mount -o noatime "$md" "$mp" 2>/dev/null; then
+            if mount -o noatime,nodev,nosuid "$md" "$mp" 2>/dev/null; then
                 echo "nas200-storage: mounted $md at $mp"
                 mounted=$((mounted + 1))
             fi
@@ -88,7 +88,7 @@ cmd_mount() {
                 mp="/srv/disk${idx}"
             fi
             mkdir -p "$mp"
-            if mount -o noatime "$part" "$mp" 2>/dev/null; then
+            if mount -o noatime,nodev,nosuid "$part" "$mp" 2>/dev/null; then
                 echo "nas200-storage: mounted $part at $mp"
                 mounted=$((mounted + 1))
                 idx=$((idx + 1))

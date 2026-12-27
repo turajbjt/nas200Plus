@@ -4,6 +4,16 @@ All notable changes to **NAS200+** are documented in this file. The current rele
 
 ---
 
+## [0.5.4] (Beta) — 2026-12-27
+
+### Changed
+- Deep CGI/Web UI hardening: strict HTTP_HOST allowlist, Referer-without-Host CSRF block, NUL-byte filtering, contiguous IPv4 netmask validation, hidden dot-path blocking, bounded upload drain, atomic umask-077 config writes, CSP on diag, and matching Setup Wizard input constraints
+- C daemon hardening (nas200-tools): direct execve + parent dir checks + 2s debounce in nas200-buttond; label sanitization, multicast/broadcast source filtering, conditional NFS advertisement, and 20 pkt/s rate limiting in nas200-mdnsd; strict relpath/dotfile filtering, HEAD support, and security headers in nas200-stream; FD_CLOEXEC and config clamping in nas200-fand
+- System & script hardening: tar -tvf regular-file-only & duplicate rejection in nas200-update; nodev,nosuid SATA mounts; root-owned hook/crontab permission checks; download concurrency cap (4), symlink refusal & credential redaction in nas200-dl; strict crypt hash validation in nas200-passwd; S20network/S40dropbear/S51nfsd/S60webui/S99bootconfirm & nas200-preinit config/bootstate sanitization
+- Build & CI hardening: automatic nas200-tools rebuild on local incremental builds in Makefile, DOM-sink CI gate, -Wstrict-prototypes check, CI SHA256SUMS verification, and --target HEAD release publishing fix
+
+---
+
 ## [0.5.3] (Beta) — 2026-12-25
 
 ### Changed

@@ -28,6 +28,9 @@ _do_sample() {
     if [ -r "$PREV" ]; then
         read -r p_now p_idle p_total p_rx p_tx < "$PREV" 2>/dev/null || true
         dt=$((now - ${p_now:-0}))
+        if [ "$dt" -ge 0 ] && [ "$dt" -lt 2 ] && [ -s "$CSV" ]; then
+            return 0
+        fi
         dtot=$((total - ${p_total:-0}))
         didle=$((idle - ${p_idle:-0}))
         if [ "$dtot" -gt 0 ]; then
@@ -76,7 +79,12 @@ cmd_json() {
     printf '['
     first=1
     while IFS=, read -r t cpu mem swap rx tx load; do
+        case "$t:$cpu:$mem:$swap:$rx:$tx" in
+            *[!0-9:]*) continue ;;
+        esac
         [ -n "$t" ] || continue
+        load="$(printf '%s' "${load:-0.00}" | tr -cd '0-9.' | cut -c1-12)"
+        [ -n "$load" ] || load="0.00"
         [ "$first" -eq 1 ] || printf ','
         first=0
         printf '{"t":%s,"cpu":%s,"mem":%s,"swap":%s,"rx":%s,"tx":%s,"load":"%s"}' \

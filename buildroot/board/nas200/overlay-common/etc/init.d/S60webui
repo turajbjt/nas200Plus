@@ -4,6 +4,7 @@
 CONF="/run/httpd.conf"
 
 start_web() {
+    umask 077
     # Enforce private-LAN-only IP ACL (loopback + RFC1918 subnets)
     cat > "$CONF" <<'EOF'
 A:127.0.0.1
@@ -12,8 +13,12 @@ A:172.16.0.0/12
 A:192.168.0.0/16
 D:*
 EOF
-    if [ -r /cfg/config/httpd.conf ] && grep -q '^/:' /cfg/config/httpd.conf 2>/dev/null; then
-        grep '^/:' /cfg/config/httpd.conf >> "$CONF"
+    auth_line=""
+    if [ -r /cfg/config/httpd.conf ]; then
+        auth_line="$(grep -E '^/:[A-Za-z0-9._-]+:[^[:space:]:]+$' /cfg/config/httpd.conf 2>/dev/null | head -n 1 || true)"
+    fi
+    if [ -n "$auth_line" ]; then
+        printf '%s\n' "$auth_line" >> "$CONF"
     else
         # Default Basic Auth: admin / nas200 (changeable in Web UI)
         printf '/:admin:nas200\n' >> "$CONF"

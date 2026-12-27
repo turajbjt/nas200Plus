@@ -138,15 +138,15 @@ class TestFirmwarePacker(unittest.TestCase):
             self.assertEqual(lines[0], f"root:{test_hash}:0:0:99999:7:::")
             self.assertEqual(lines[1], "daemon:*:0:0:99999:7:::")
 
-            # Invalid hashes containing ':' or newline must be rejected without modifying file
-            for invalid in ("bad:hash", "bad\nhash", ""):
+            # Invalid hashes (missing crypt prefix, ':', newline, non-crypt chars, too short) must be rejected
+            for invalid in ("bad:hash", "bad\nhash", "", "plainpassword123", "$6$short", "$6$bad!char$abcdefghijklmnop"):
                 bad = subprocess.run(
                     [str(script), "set-hash", invalid],
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
-                self.assertNotEqual(bad.returncode, 0)
+                self.assertNotEqual(bad.returncode, 0, f"Expected rejection for hash {invalid!r}")
             self.assertEqual(shadow.read_text(encoding="utf-8").splitlines()[0], f"root:{test_hash}:0:0:99999:7:::")
 
     def test_api_cgi_input_filtering(self):
@@ -198,8 +198,13 @@ class TestFirmwarePacker(unittest.TestCase):
             extra_env={"HTTP_HOST": "nas200.local", "HTTP_REFERER": "http://evil.example/page"},
         )
         self.assertIn('"ok":false', out_csrf_ref)
+        out_csrf_ref_nohost = run_cgi(
+            "power", "cmd=fan_toggle",
+            extra_env={"HTTP_HOST": "", "HTTP_REFERER": "http://evil.example/page"},
+        )
+        self.assertIn('"ok":false', out_csrf_ref_nohost)
 
-        # Reject invalid hostname, multiline IPv4, NTP option injection, SSH command= / bad base64, and leading '-' password
+        # Reject invalid hostname, multiline/octal/0.0.0.0 IPv4, non-contiguous netmask, NTP option injection, SSH command=/bad base64, and leading '-' password
         out_host = run_cgi("network", "hostname=-badhost&mode=dhcp")
         self.assertIn("X-Content-Type-Options: nosniff", out_host)
         self.assertIn('"ok":false', out_host)
@@ -210,14 +215,27 @@ class TestFirmwarePacker(unittest.TestCase):
         out_octal_ip = run_cgi("network", "hostname=nas200&mode=static&ipaddr=010.0.0.1")
         self.assertIn('"ok":false', out_octal_ip)
 
+        out_zero_ip = run_cgi("network", "hostname=nas200&mode=static&ipaddr=0.0.0.0")
+        self.assertIn('"ok":false', out_zero_ip)
+
+        out_bad_mask = run_cgi("network", "hostname=nas200&mode=static&ipaddr=192.168.1.200&netmask=255.0.255.0")
+        self.assertIn('"ok":false', out_bad_mask)
+
         out_bad_host_hdr = run_cgi(
             "power", "cmd=fan_toggle",
             extra_env={"HTTP_HOST": "nas200.local/evil"},
         )
         self.assertIn('"ok":false', out_bad_host_hdr)
+        out_wild_host_hdr = run_cgi(
+            "power", "cmd=fan_toggle",
+            extra_env={"HTTP_HOST": "*"},
+        )
+        self.assertIn('"ok":false', out_wild_host_hdr)
 
         out_ntp = run_cgi("network", "hostname=nas200&mode=dhcp&ntp=-evil.flag")
         self.assertIn('"ok":false', out_ntp)
+        out_ntp_lbl = run_cgi("network", "hostname=nas200&mode=dhcp&ntp=pool.-bad.org")
+        self.assertIn('"ok":false', out_ntp_lbl)
 
         out_key = run_cgi("ssh", "keys=command%3D%22id%22%20ssh-ed25519%20AAAA")
         self.assertIn('"ok":false', out_key)
@@ -246,9 +264,9 @@ class TestFirmwarePacker(unittest.TestCase):
         out_mail_bad = run_cgi("health", "cmd=save_alerts&smtp=mail.lan&email=a..b@lan.local&from=nas200@local")
         self.assertIn('"ok":false', out_mail_bad)
 
-        # Verify media.cgi blocks invalid paths (traversal, leading dash, shell metachars)
+        # Verify media.cgi blocks invalid paths (traversal, leading dash, shell metachars, dotfiles, NUL, trailing slash, non-GET/HEAD)
         media_cgi = REPO / "webui/cgi-bin/media.cgi"
-        for bad_path in ("../etc/passwd", "-bad.mp3", "a;id.mp3", "/etc/passwd"):
+        for bad_path in ("../etc/passwd", "-bad.mp3", "a;id.mp3", "/etc/passwd", ".hidden.mp3", "sub/.secret.mp3", "sub/", "a%00b.mp3"):
             p_m = subprocess.run(
                 [str(media_cgi)],
                 env=dict(os.environ, QUERY_STRING=f"kind=audio&path={bad_path}"),
@@ -258,6 +276,24 @@ class TestFirmwarePacker(unittest.TestCase):
             )
             self.assertIn("Status: 400", p_m.stdout, f"media.cgi must reject {bad_path}")
             self.assertIn("X-Content-Type-Options: nosniff", p_m.stdout)
+            self.assertIn("X-Frame-Options: DENY", p_m.stdout)
+
+        p_m_post = subprocess.run(
+            [str(media_cgi)],
+            env=dict(os.environ, REQUEST_METHOD="POST", QUERY_STRING="kind=audio&path=track.mp3"),
+            stdout=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        self.assertIn("Status: 405", p_m_post.stdout)
+
+        # Verify diag includes CSP header
+        out_diag = run_cgi("diag", "", method="GET")
+        self.assertIn("Content-Security-Policy: default-src 'none'", out_diag)
+
+        # Verify features rejects hidden dot-directories like /srv/data/.minidlna
+        out_feat_dot = run_cgi("features", "photos=1&photos_dir=%2Fsrv%2Fdata%2F.minidlna&audio_dir=%2Fsrv%2Fdata%2Fmusic")
+        self.assertIn('"ok":false', out_feat_dot)
 
         # Verify is_valid_email accepts private-LAN default nas200@local while rejecting malformed addresses
         email_check = subprocess.run(
@@ -308,7 +344,7 @@ class TestFirmwarePacker(unittest.TestCase):
             escape_link = media_root / "escape.mp3"
             escape_link.symlink_to(secret)
 
-            # 1. Full 200 stream
+            # 1. Full 200 stream + HEAD request
             p_full = subprocess.run(
                 [str(bin_path), "audio", str(media_root), "track.mp3"],
                 stdout=subprocess.PIPE,
@@ -317,7 +353,19 @@ class TestFirmwarePacker(unittest.TestCase):
             hdr, body = p_full.stdout.split(b"\r\n\r\n", 1)
             self.assertIn(b"Content-Type: audio/mpeg", hdr)
             self.assertIn(b"Accept-Ranges: bytes", hdr)
+            self.assertIn(b"X-Frame-Options: DENY", hdr)
+            self.assertIn(b"Referrer-Policy: no-referrer", hdr)
             self.assertEqual(body, payload)
+
+            p_head = subprocess.run(
+                [str(bin_path), "audio", str(media_root), "track.mp3"],
+                env=dict(os.environ, REQUEST_METHOD="HEAD"),
+                stdout=subprocess.PIPE,
+                check=True,
+            )
+            hdr_h, body_h = p_head.stdout.split(b"\r\n\r\n", 1)
+            self.assertIn(b"Content-Length: 64", hdr_h)
+            self.assertEqual(body_h, b"")
 
             # 2. HTTP 206 Partial Content range seek
             env_range = dict(os.environ, HTTP_RANGE="bytes=3-12")
@@ -332,11 +380,12 @@ class TestFirmwarePacker(unittest.TestCase):
             self.assertIn(b"Content-Range: bytes 3-12/64", hdr_r)
             self.assertEqual(body_r, payload[3:13])
 
-            # 3. Reject unsupported SVG, ../ traversal, symlink escape, malformed ranges, and FIFOs
+            # 3. Reject unsupported SVG, ../ traversal, leading /, dotfiles, symlink escape, malformed ranges, and FIFOs
             p_svg = subprocess.run([str(bin_path), "photo", str(media_root), "evil.svg"], stdout=subprocess.PIPE, check=True)
             self.assertIn(b"Status: 415", p_svg.stdout)
-            p_trav = subprocess.run([str(bin_path), "audio", str(media_root), "../secret.mp3"], stdout=subprocess.PIPE, check=True)
-            self.assertIn(b"Status: 400", p_trav.stdout)
+            for bad_rel in ("../secret.mp3", "/track.mp3", ".hidden.mp3", "sub/.secret.mp3", "-track.mp3"):
+                p_bad_rel = subprocess.run([str(bin_path), "audio", str(media_root), bad_rel], stdout=subprocess.PIPE, check=True)
+                self.assertIn(b"Status: 400", p_bad_rel.stdout, f"Expected 400 for {bad_rel}")
             p_sym = subprocess.run([str(bin_path), "audio", str(media_root), "escape.mp3"], stdout=subprocess.PIPE, check=True)
             self.assertIn(b"Status: 403", p_sym.stdout)
 
@@ -374,27 +423,55 @@ class TestFirmwarePacker(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mkfw.pack_flash_ota(kernel, rootfs, bad_ver, tmp / "badf.tar.gz")
 
-            # Verify nas200-update verify_tar_members rejects Tar-Slip archives
+            # Verify nas200-update verify_tar_members rejects Tar-Slip, symlink entries, and duplicate entries
+            update_script = REPO / "buildroot/board/nas200/overlay-common/usr/sbin/nas200-update"
+
+            def run_tar_check(tgz_path: pathlib.Path) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [
+                        "sh",
+                        "-c",
+                        f'eval "$(sed -n \'/^verify_tar_members()/,/^}}/p\' {update_script})"; verify_tar_members "{tgz_path}" manifest.json rootfs.squashfs',
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+
             slip_tgz = tmp / "tarslip.tar.gz"
             with tarfile.open(slip_tgz, "w:gz") as tf:
                 for name, data in [("../pwn.txt", b"evil"), ("manifest.json", b"{}")]:
                     info = tarfile.TarInfo(name=name)
                     info.size = len(data)
                     tf.addfile(info, io.BytesIO(data))
-
-            update_script = REPO / "buildroot/board/nas200/overlay-common/usr/sbin/nas200-update"
-            check = subprocess.run(
-                [
-                    "sh",
-                    "-c",
-                    f'. /dev/null; eval "$(sed -n \'/^verify_tar_members()/,/^}}/p\' {update_script})"; verify_tar_members "{slip_tgz}" manifest.json rootfs.squashfs',
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            check = run_tar_check(slip_tgz)
             self.assertNotEqual(check.returncode, 0)
             self.assertIn("unsafe archive entry", check.stderr)
+
+            sym_tgz = tmp / "symlink.tar.gz"
+            with tarfile.open(sym_tgz, "w:gz") as tf:
+                sinfo = tarfile.TarInfo(name="manifest.json")
+                sinfo.type = tarfile.SYMTYPE
+                sinfo.linkname = "/etc/shadow"
+                tf.addfile(sinfo)
+            check_sym = run_tar_check(sym_tgz)
+            self.assertNotEqual(check_sym.returncode, 0)
+            self.assertIn("non-regular archive entry", check_sym.stderr)
+
+            dup_tgz = tmp / "dup.tar.gz"
+            with tarfile.open(dup_tgz, "w:gz") as tf:
+                for _ in range(2):
+                    info = tarfile.TarInfo(name="manifest.json")
+                    info.size = 2
+                    tf.addfile(info, io.BytesIO(b"{}"))
+            check_dup = run_tar_check(dup_tgz)
+            self.assertNotEqual(check_dup.returncode, 0)
+            self.assertIn("duplicate archive entry", check_dup.stderr)
+
+    def test_webui_has_no_unsafe_dom_sinks(self):
+        html = (REPO / "webui/index.html").read_text(encoding="utf-8")
+        for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "javascript:"):
+            self.assertNotIn(forbidden, html, f"Forbidden unsafe DOM sink {forbidden!r} found in webui/index.html")
 
     def test_bump_release_increments_and_updates_docs(self):
         with tempfile.TemporaryDirectory() as tmpdir:

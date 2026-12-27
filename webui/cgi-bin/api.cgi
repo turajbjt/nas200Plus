@@ -30,12 +30,18 @@ require_post_and_csrf() {
         exit 0
     fi
     host="${HTTP_HOST:-}"
-    case "$host" in
-        *[[:space:]]*|*/*|*@*)
+    if [ -n "$host" ]; then
+        if [ "${#host}" -gt 128 ]; then
             printf '{"ok":false,"message":"Invalid Host header."}\n'
             exit 0
-            ;;
-    esac
+        fi
+        case "$host" in
+            -*|*-|.*|*.|*..*|*:*:*|*[!A-Za-z0-9.:-]*)
+                printf '{"ok":false,"message":"Invalid Host header."}\n'
+                exit 0
+                ;;
+        esac
+    fi
     origin="${HTTP_ORIGIN:-}"
     if [ -n "$origin" ]; then
         if [ -z "$host" ] || { [ "$origin" != "http://${host}" ] && [ "$origin" != "https://${host}" ]; }; then
@@ -44,7 +50,11 @@ require_post_and_csrf() {
         fi
     fi
     ref="${HTTP_REFERER:-}"
-    if [ -n "$ref" ] && [ -n "$host" ]; then
+    if [ -n "$ref" ]; then
+        if [ -z "$host" ]; then
+            printf '{"ok":false,"message":"Cross-origin referer blocked."}\n'
+            exit 0
+        fi
         case "$ref" in
             "http://${host}"|"http://${host}/"*|"https://${host}"|"https://${host}/"*) ;;
             *)
@@ -56,23 +66,25 @@ require_post_and_csrf() {
 }
 
 urldecode_raw() {
-    # BusyBox httpd -d decodes application/x-www-form-urlencoded cleanly
-    if command -v httpd >/dev/null 2>&1 && dec="$(httpd -d "$1" 2>/dev/null)"; then
-        printf '%s' "$dec"
-    else
-        printf '%s' "$1" | awk '
-            BEGIN { for (i = 0; i < 256; i++) hex[sprintf("%02X", i)] = hex[sprintf("%02x", i)] = sprintf("%c", i) }
-            {
-                gsub(/\+/, " ")
-                out = ""
-                while (match($0, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
-                    out = out substr($0, 1, RSTART - 1) hex[substr($0, RSTART + 1, 2)]
-                    $0 = substr($0, RSTART + 3)
-                }
-                printf "%s%s", out, $0
-            }
-        '
+    [ -n "$1" ] || return 0
+    # Strip any encoded NUL bytes before decoding
+    safe_in="$(printf '%s' "$1" | sed 's/%00//g')"
+    # BusyBox httpd -d decodes application/x-www-form-urlencoded cleanly; fall back to awk on non-BusyBox hosts
+    if command -v httpd >/dev/null 2>&1 && httpd -d "$safe_in" 2>/dev/null; then
+        return 0
     fi
+    printf '%s' "$safe_in" | awk '
+        BEGIN { for (i = 0; i < 256; i++) hex[sprintf("%02X", i)] = hex[sprintf("%02x", i)] = sprintf("%c", i) }
+        {
+            gsub(/\+/, " ")
+            out = ""
+            while (match($0, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+                out = out substr($0, 1, RSTART - 1) hex[substr($0, RSTART + 1, 2)]
+                $0 = substr($0, RSTART + 3)
+            }
+            printf "%s%s", out, $0
+        }
+    '
 }
 
 urldecode_single() {
@@ -83,6 +95,27 @@ urldecode_single() {
 urldecode_multiline() {
     # Multiline field (SSH authorized_keys only): keep LF (\012), strip all other control bytes
     urldecode_raw "$1" | tr -d '\000-\010\013-\037\177'
+}
+
+drain_rejected_body() {
+    # Drain up to 64 KiB cleanly without allowing an unbounded DoS stream
+    head -c 65536 >/dev/null 2>&1 || true
+}
+
+write_cfg_file() {
+    dest="$1"
+    mode="$2"
+    dir="$(dirname "$dest")"
+    tmp="${dest}.tmp.$$"
+    (
+        umask 077
+        mkdir -p "$dir"
+        cat > "$tmp"
+        chmod "$mode" "$tmp"
+        sync
+        mv -f "$tmp" "$dest"
+        sync
+    )
 }
 
 get_qs() {
@@ -114,7 +147,7 @@ is_valid_srv_dir() {
     case "$d" in
         /srv/?*)
             case "$d" in
-                */|*//*|*..*|/srv/.*|*[!A-Za-z0-9/_.-]*) return 1 ;;
+                */|*//*|*..*|*/.*|*[!A-Za-z0-9/_.-]*) return 1 ;;
                 *) return 0 ;;
             esac
             ;;
@@ -127,7 +160,7 @@ is_valid_rel_path() {
     [ -z "$p" ] && return 0
     [ "${#p}" -le 256 ] || return 1
     case "$p" in
-        /*|*/|-*|*//*|*..*|*\\*|*[!A-Za-z0-9._\ /+-]*) return 1 ;;
+        /*|*/|.*|*/.*|-*|*//*|*..*|*\\*|*[!A-Za-z0-9._\ /+-]*) return 1 ;;
     esac
     return 0
 }
@@ -215,14 +248,42 @@ is_valid_ipv4() {
     '
 }
 
+is_valid_unicast_ipv4() {
+    is_valid_ipv4 "$1" || return 1
+    case "$1" in
+        0.0.0.0|255.255.255.255) return 1 ;;
+    esac
+    return 0
+}
+
+is_valid_netmask() {
+    is_valid_ipv4 "$1" || return 1
+    printf '%s\n' "$1" | awk -F. '
+        {
+            # Valid contiguous IPv4 subnet masks (/8 .. /30)
+            valid["255"]=1; valid["254"]=1; valid["252"]=1; valid["248"]=1
+            valid["240"]=1; valid["224"]=1; valid["192"]=1; valid["128"]=1; valid["0"]=1
+            if ($1 != 255) exit 1
+            seen_partial = 0
+            for (i = 2; i <= 4; i++) {
+                if (!($i in valid)) exit 1
+                if (seen_partial && $i != 0) exit 1
+                if ($i != 255) seen_partial = 1
+            }
+            if ($4 == 255 || $4 == 254) exit 1
+        }
+    '
+}
+
 is_valid_host() {
     v="$1"
     [ -n "$v" ] && [ "${#v}" -le 128 ] || return 1
-    # Block leading/trailing '-' or '.' and '..' to prevent CLI option injection into ntpd/sendmail
+    # Block leading/trailing '-' or '.', '..' and per-label leading/trailing '-'
     case "$v" in
-        -*|*-|.*|*.|*..*|*[!A-Za-z0-9.-]*) return 1 ;;
+        -*|*-|.*|*.|*..*|*.-*|*-.*|*[!A-Za-z0-9.-]*) return 1 ;;
+        *[A-Za-z0-9]*) return 0 ;;
+        *) return 1 ;;
     esac
-    return 0
 }
 
 is_valid_email() {
@@ -286,7 +347,7 @@ ACTION="$(get_qs action)"
 
 # Sanitized Diagnostic Bundle download (plain text, excludes secrets/passwords/keys)
 if [ "$ACTION" = "diag" ]; then
-    printf 'Content-Type: text/plain; charset=utf-8\r\nContent-Disposition: attachment; filename="nas200-diag.txt"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n\r\n'
+    printf 'Content-Type: text/plain; charset=utf-8\r\nContent-Disposition: attachment; filename="nas200-diag.txt"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src '\''none'\''\r\n\r\n'
     echo "=== NAS200+ Sanitized Diagnostic Bundle ==="
     echo "Generated: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
     echo
@@ -427,9 +488,7 @@ case "$ACTION" in
     wizard_complete)
         read_post
         remount_cfg rw
-        mkdir -p /cfg/config
-        date -u '+%Y-%m-%dT%H:%M:%SZ' > /cfg/config/setup.done
-        sync
+        date -u '+%Y-%m-%dT%H:%M:%SZ' | write_cfg_file /cfg/config/setup.done 644
         remount_cfg ro
         printf '{"ok":true,"message":"Initial setup marked complete."}\n'
         ;;
@@ -463,8 +522,7 @@ case "$ACTION" in
         fi
 
         remount_cfg rw
-        mkdir -p /cfg/config
-        cat > /cfg/config/features.conf <<EOF
+        write_cfg_file /cfg/config/features.conf 644 <<EOF
 FEATURE_TELEMETRY=${f_tel}
 FEATURE_DOWNLOADS=${f_dl}
 FEATURE_MINIDLNA=${f_dlna}
@@ -476,7 +534,6 @@ FEATURE_RSYNCD=${f_rs}
 PHOTOS_DIR=${pdir}
 AUDIO_DIR=${adir}
 EOF
-        sync
         remount_cfg ro
         nas200-features apply >/dev/null 2>&1 || true
         printf '{"ok":true,"message":"Optional features updated and applied."}\n'
@@ -604,14 +661,12 @@ EOF
                     exit 0
                 fi
                 remount_cfg rw
-                mkdir -p /cfg/config
-                cat > /cfg/config/minidlna.conf <<EOF
+                write_cfg_file /cfg/config/minidlna.conf 644 <<EOF
 MINIDLNA_ENABLE=${en}
 MINIDLNA_NAME="${name}"
 MINIDLNA_DIR="${mdir}"
 MINIDLNA_PORT=8200
 EOF
-                sync
                 remount_cfg ro
                 if [ "$en" = "1" ]; then
                     /etc/init.d/S53minidlna restart >/dev/null 2>&1 || true
@@ -663,15 +718,13 @@ EOF
                 case "$sz" in 16x2|20x2|20x4) ;; *) printf '{"ok":false,"message":"Invalid LCD size."}\n'; exit 0 ;; esac
 
                 remount_cfg rw
-                mkdir -p /cfg/config
-                cat > /cfg/config/lcd.conf <<EOF
+                write_cfg_file /cfg/config/lcd.conf 644 <<EOF
 LCD_MODE=${mode}
 LCD_DEV=${dev}
 LCD_BAUD=${baud}
 LCD_DRIVER=${drv}
 LCD_SIZE=${sz}
 EOF
-                sync
                 remount_cfg ro
                 if [ "$mode" = "off" ]; then
                     /etc/init.d/S54lcd stop >/dev/null 2>&1 || true
@@ -768,12 +821,12 @@ EOF
         subdir="$(get_qs_decoded dir)"
         fname="$(get_qs_decoded name)"
         if [ "$kind" = "photo" ] && [ "$FEATURE_PHOTOS" != "1" ]; then
-            cat >/dev/null
+            drain_rejected_body
             printf '{"ok":false,"message":"Web Photo Viewer is disabled."}\n'
             exit 0
         fi
         if [ "$kind" = "audio" ] && [ "$FEATURE_AUDIO" != "1" ]; then
-            cat >/dev/null
+            drain_rejected_body
             printf '{"ok":false,"message":"Web Audio Streamer is disabled."}\n'
             exit 0
         fi
@@ -781,18 +834,18 @@ EOF
             photo) max_bytes="$MAX_PHOTO_UPLOAD_BYTES" ;;
             audio) max_bytes="$MAX_AUDIO_UPLOAD_BYTES" ;;
             *)
-                cat >/dev/null
+                drain_rejected_body
                 printf '{"ok":false,"message":"Invalid media kind."}\n'
                 exit 0
                 ;;
         esac
         if ! is_valid_rel_path "$subdir"; then
-            cat >/dev/null
+            drain_rejected_body
             printf '{"ok":false,"message":"Invalid destination directory."}\n'
             exit 0
         fi
         if ! is_valid_filename "$fname"; then
-            cat >/dev/null
+            drain_rejected_body
             printf '{"ok":false,"message":"Invalid upload filename."}\n'
             exit 0
         fi
@@ -801,7 +854,7 @@ EOF
             ""|*[!0-9]*) clen=0 ;;
         esac
         if [ "$clen" -gt "$max_bytes" ]; then
-            cat >/dev/null
+            drain_rejected_body
             printf '{"ok":false,"message":"Upload too large (max %d bytes)."}\n' "$max_bytes"
             exit 0
         fi
@@ -838,19 +891,19 @@ EOF
             printf '{"ok":false,"message":"Invalid hostname (use 1-63 alphanumeric/hyphen chars)."}\n'
             exit 0
         fi
-        if [ -n "$ipaddr" ] && ! is_valid_ipv4 "$ipaddr"; then
+        if [ -n "$ipaddr" ] && ! is_valid_unicast_ipv4 "$ipaddr"; then
             printf '{"ok":false,"message":"Invalid IPv4 address."}\n'
             exit 0
         fi
-        if [ -n "$netmask" ] && ! is_valid_ipv4 "$netmask"; then
-            printf '{"ok":false,"message":"Invalid IPv4 netmask."}\n'
+        if [ -n "$netmask" ] && ! is_valid_netmask "$netmask"; then
+            printf '{"ok":false,"message":"Invalid IPv4 netmask (must be a contiguous mask like 255.255.255.0)."}\n'
             exit 0
         fi
-        if [ -n "$gw" ] && ! is_valid_ipv4 "$gw"; then
+        if [ -n "$gw" ] && ! is_valid_unicast_ipv4 "$gw"; then
             printf '{"ok":false,"message":"Invalid gateway IPv4 address."}\n'
             exit 0
         fi
-        if [ -n "$dns" ] && ! is_valid_ipv4 "$dns"; then
+        if [ -n "$dns" ] && ! is_valid_unicast_ipv4 "$dns"; then
             printf '{"ok":false,"message":"Invalid DNS IPv4 address."}\n'
             exit 0
         fi
@@ -860,8 +913,7 @@ EOF
         fi
 
         remount_cfg rw
-        mkdir -p /cfg/config
-        cat > /cfg/config/network.conf <<EOF
+        write_cfg_file /cfg/config/network.conf 644 <<EOF
 MODE=${mode}
 HOSTNAME=${host}
 IPADDR=${ipaddr:-192.168.1.200}
@@ -870,7 +922,6 @@ GATEWAY=${gw}
 DNS=${dns}
 NTP_SERVER=${ntp}
 EOF
-        sync
         remount_cfg ro
         hostname "$host" 2>/dev/null || true
         printf '{"ok":true,"message":"Network configuration saved. Reboot to apply IP changes."}\n'
@@ -883,6 +934,10 @@ EOF
         wpass="$(get_form webpass)"
         keyonly="$(get_form keyonly)"
 
+        if [ "${#keys}" -gt 32768 ]; then
+            printf '{"ok":false,"message":"SSH authorized_keys payload too large (max 32 KiB)."}\n'
+            exit 0
+        fi
         if [ -n "$keys" ] && ! validate_ssh_keys "$keys"; then
             printf '{"ok":false,"message":"Invalid SSH public key line (must start with ssh-ed25519, ssh-rsa, ecdsa-sha2-*, or sk-*)."}\n'
             exit 0
@@ -898,21 +953,19 @@ EOF
 
         remount_cfg rw
         mkdir -p /cfg/ssh /cfg/config
-        printf '%s\n' "$keys" | sed '/^[[:space:]]*$/d' > /cfg/ssh/authorized_keys
-        chmod 600 /cfg/ssh/authorized_keys
-        cp -f /cfg/ssh/authorized_keys /run/root_authorized_keys
-        chmod 600 /run/root_authorized_keys
+        chmod 700 /cfg/ssh
+        printf '%s\n' "$keys" | sed '/^[[:space:]]*$/d' | write_cfg_file /cfg/ssh/authorized_keys 600
+        write_cfg_file /run/root_authorized_keys 600 < /cfg/ssh/authorized_keys
 
         if [ "$keyonly" = "on" ] && [ -s /cfg/ssh/authorized_keys ]; then
-            printf 'PASSWORD_AUTH=no\n' > /cfg/config/ssh.conf
+            printf 'PASSWORD_AUTH=no\n' | write_cfg_file /cfg/config/ssh.conf 644
         else
-            printf 'PASSWORD_AUTH=yes\n' > /cfg/config/ssh.conf
+            printf 'PASSWORD_AUTH=yes\n' | write_cfg_file /cfg/config/ssh.conf 644
         fi
 
         if [ -n "$rpass" ]; then
             if rhash="$(printf '%s\n' "$rpass" | nas200-passwd set 2>/dev/null)" && [ -n "$rhash" ]; then
-                printf '%s\n' "$rhash" > /cfg/config/root.passhash
-                chmod 600 /cfg/config/root.passhash
+                printf '%s\n' "$rhash" | write_cfg_file /cfg/config/root.passhash 600
             else
                 remount_cfg ro
                 printf '{"ok":false,"message":"Failed to update root SSH password."}\n'
@@ -922,16 +975,22 @@ EOF
 
         if [ -n "$wpass" ]; then
             hash="$(httpd -m "$wpass" 2>/dev/null || true)"
+            case "$hash" in
+                '$1$'?*|'$5$'?*|'$6$'?*)
+                    case "$hash" in
+                        *[!A-Za-z0-9./\$]*) hash="" ;;
+                    esac
+                    ;;
+                *) hash="" ;;
+            esac
             if [ -z "$hash" ]; then
                 remount_cfg ro
                 printf '{"ok":false,"message":"Failed to hash Web admin password."}\n'
                 exit 0
             fi
-            printf '/:admin:%s\n' "$hash" > /cfg/config/httpd.conf
-            chmod 600 /cfg/config/httpd.conf
+            printf '/:admin:%s\n' "$hash" | write_cfg_file /cfg/config/httpd.conf 600
             (sleep 1; /etc/init.d/S60webui restart) </dev/null >/dev/null 2>&1 &
         fi
-        sync
         remount_cfg ro
         /etc/init.d/S40dropbear restart >/dev/null 2>&1 || true
         printf '{"ok":true,"message":"SSH & Web access updated."}\n'
@@ -1029,13 +1088,11 @@ EOF
                     exit 0
                 fi
                 remount_cfg rw
-                mkdir -p /cfg/config
-                cat > /cfg/config/health.conf <<EOF
+                write_cfg_file /cfg/config/health.conf 644 <<EOF
 ALERT_EMAIL=${email}
 ALERT_SMTP=${smtp}
 ALERT_FROM=${from}
 EOF
-                sync
                 remount_cfg ro
                 printf '{"ok":true,"message":"Alert settings saved."}\n'
                 ;;
@@ -1087,8 +1144,7 @@ EOF
             max_ota="$MAX_USB_OTA_BYTES"
             cfg_fstype="$(awk '$2=="/cfg"{print $3; exit}' /proc/mounts 2>/dev/null || true)"
             if [ -z "$cfg_fstype" ] || [ "$cfg_fstype" = "tmpfs" ]; then
-                # Drain POST body before responding so HTTP client doesn't see reset
-                cat >/dev/null
+                drain_rejected_body
                 printf '{"ok":false,"message":"USB A/B update requires booting from the USB OS (persistent /cfg, not Flash Rescue tmpfs)."}\n'
                 exit 0
             fi
@@ -1100,7 +1156,7 @@ EOF
             ""|*[!0-9]*) clen=0 ;;
         esac
         if [ "$clen" -gt "$max_ota" ]; then
-            cat >/dev/null
+            drain_rejected_body
             printf '{"ok":false,"message":"OTA bundle too large (max %d bytes)."}\n' "$max_ota"
             exit 0
         fi
@@ -1113,13 +1169,15 @@ EOF
         trap cleanup_ota_upload EXIT INT TERM
         remount_cfg rw
         mkdir -p /cfg/.ota_upload
+        chmod 700 /cfg/.ota_upload
         upload_file="/cfg/.ota_upload/bundle.tar.gz"
         # Stream POST body directly to disk-backed /cfg (never 32 MB RAM tmpfs!) with hard size cap
         head -c "$((max_ota + 1))" > "$upload_file"
         sync
         up_sz="$(stat -c %s "$upload_file" 2>/dev/null || ls -ln "$upload_file" 2>/dev/null | awk '{print $5}' || echo 0)"
-        if [ "$up_sz" -gt "$max_ota" ]; then
-            printf '{"ok":false,"message":"OTA bundle exceeds maximum allowed size."}\n'
+        case "$up_sz" in ""|*[!0-9]*) up_sz=0 ;; esac
+        if [ "$up_sz" -le 0 ] || [ "$up_sz" -gt "$max_ota" ]; then
+            printf '{"ok":false,"message":"OTA bundle is empty or exceeds maximum allowed size."}\n'
             exit 0
         fi
         if out="$(nas200-update "$target" "$upload_file" 2>&1)"; then

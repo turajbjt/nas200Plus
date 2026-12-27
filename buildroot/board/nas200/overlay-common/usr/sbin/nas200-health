@@ -2,9 +2,40 @@
 # nas200-health: Periodic RAID, SMART, temperature, and /srv/ volume health monitor
 # Writes /run/nas200-health.status ("OK|...", "WARN|...", "CRIT|...") and /run/nas200-health.log
 
+set -u
+umask 077
+
+HOSTNAME="nas200"
+DISK_FULL_PERCENT="95"
+ALERT_EMAIL=""
+ALERT_SMTP=""
+ALERT_FROM="nas200@local"
 [ -r /cfg/config/network.conf ] && . /cfg/config/network.conf
 [ -r /cfg/config/hardware.conf ] && . /cfg/config/hardware.conf
 [ -r /cfg/config/health.conf ] && . /cfg/config/health.conf
+
+HOSTNAME="$(printf '%s' "${HOSTNAME:-nas200}" | tr -cd 'A-Za-z0-9-' | cut -c1-63)"
+[ -n "$HOSTNAME" ] || HOSTNAME="nas200"
+
+is_safe_host() {
+    v="$1"
+    [ -n "$v" ] && [ "${#v}" -le 128 ] || return 1
+    case "$v" in
+        -*|*-|.*|*.|*..*|*.-*|*-.*|*[!A-Za-z0-9.-]*) return 1 ;;
+        *[A-Za-z0-9]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_safe_email() {
+    v="$1"
+    [ -n "$v" ] && [ "${#v}" -le 128 ] || return 1
+    case "$v" in
+        -*|.*|*@*@*|*..*|*[!A-Za-z0-9._%+@-]*) return 1 ;;
+        ?*@?*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
 STATUS_FILE="/run/nas200-health.status"
 LOG_FILE="/run/nas200-health.log"
@@ -26,15 +57,16 @@ if [ "${1:-}" = "test-email" ]; then
         echo "Configure both LAN SMTP Relay and Alert Recipient Email first."
         exit 1
     fi
-    case "${ALERT_SMTP}:${ALERT_FROM:-nas200@local}:${ALERT_EMAIL}" in
-        -*|*:-*) echo "Invalid alert email/SMTP parameter (leading '-' not allowed)."; exit 1 ;;
-    esac
+    if ! is_safe_host "$ALERT_SMTP" || ! is_safe_email "$ALERT_EMAIL" || ! is_safe_email "${ALERT_FROM:-nas200@local}"; then
+        echo "Invalid alert email/SMTP parameter."
+        exit 1
+    fi
     if {
         printf 'From: %s\nTo: %s\nSubject: [TEST] NAS200+ (%s) Health Alert\n\n' \
-            "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" "${HOSTNAME:-nas200}"
-        printf 'This is a test health alert from your NAS200+ (%s) at %s.\n\n' "${HOSTNAME:-nas200}" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" "$HOSTNAME"
+        printf 'This is a test health alert from your NAS200+ (%s) at %s.\n\n' "$HOSTNAME" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
         cat "$LOG_FILE" 2>/dev/null || echo "No health report logged yet."
-    } | sendmail -S "$ALERT_SMTP" -f "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" 2>&1; then
+    } | sendmail -S "$ALERT_SMTP" -f "${ALERT_FROM:-nas200@local}" -- "$ALERT_EMAIL" 2>&1; then
         echo "Test alert email sent to $ALERT_EMAIL via $ALERT_SMTP."
         exit 0
     else
@@ -138,20 +170,17 @@ else
         nas200-hw beep 2 2>/dev/null || true
     fi
     if [ -n "${ALERT_EMAIL:-}" ] && [ -n "${ALERT_SMTP:-}" ]; then
-        case "${ALERT_SMTP}:${ALERT_FROM:-nas200@local}:${ALERT_EMAIL}" in
-            -*|*:-*) ;;
-            *)
-                NOW="$(date +%s)"
-                LAST="$(cat "$ALERT_STAMP" 2>/dev/null || echo 0)"
-                if [ $((NOW - LAST)) -ge 21600 ]; then
-                    {
-                        printf 'From: %s\nTo: %s\nSubject: [%s] NAS200+ (%s) Health Alert\n\n' \
-                            "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" "$LEVEL" "${HOSTNAME:-nas200}"
-                        cat "$LOG_FILE"
-                    } | sendmail -S "$ALERT_SMTP" -f "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" 2>/dev/null && \
-                        echo "$NOW" > "$ALERT_STAMP" || true
-                fi
-                ;;
-        esac
+        if is_safe_host "$ALERT_SMTP" && is_safe_email "$ALERT_EMAIL" && is_safe_email "${ALERT_FROM:-nas200@local}"; then
+            NOW="$(date +%s)"
+            LAST="$(cat "$ALERT_STAMP" 2>/dev/null || echo 0)"
+            if [ $((NOW - LAST)) -ge 21600 ]; then
+                {
+                    printf 'From: %s\nTo: %s\nSubject: [%s] NAS200+ (%s) Health Alert\n\n' \
+                        "${ALERT_FROM:-nas200@local}" "$ALERT_EMAIL" "$LEVEL" "$HOSTNAME"
+                    cat "$LOG_FILE"
+                } | sendmail -S "$ALERT_SMTP" -f "${ALERT_FROM:-nas200@local}" -- "$ALERT_EMAIL" 2>/dev/null && \
+                    echo "$NOW" > "$ALERT_STAMP" || true
+            fi
+        fi
     fi
 fi
